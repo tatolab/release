@@ -185,7 +185,7 @@ jobs:
           r2_endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
           put_object() {
             aws s3 cp --endpoint-url "$r2_endpoint" --only-show-errors \
-              --content-type "$3" --cache-control "$4" "release-files/$1" "s3://$GET_TATOLAB_COM_BUCKET/app/releases/$VERSION/$1"
+              --content-type "$2" --cache-control "$3" "release-files/$1" "s3://$GET_TATOLAB_COM_BUCKET/app/releases/$VERSION/$1"
           }
           immutable="public, max-age=31536000, immutable"
           put_object "Tato-Studio-$VERSION-arm64.dmg" application/x-apple-diskimage "$immutable"
@@ -320,6 +320,8 @@ jobs:
           STREAMLIB_MAIN_COMMIT: ${{ needs.plan.outputs.streamlib_main_commit }}
         run: |
           set -euo pipefail
+          # A merge to this repository while the run built would turn the push away.
+          git pull -q --rebase origin main
           python3 scripts/plan_the_ship.py record "$VERSION" "$APP_COMMIT" "$STREAMLIB_COMMIT" "$STREAMLIB_MAIN_COMMIT"
           git add release.json
           if git diff --cached --quiet; then
