@@ -1,0 +1,31 @@
+name: CI
+
+# What a pull request must prove before it merges: the ship plan's tests pass and every workflow
+# is valid.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The ship plan's tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: The workflows are valid
+        run: |
+          set -euo pipefail
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
