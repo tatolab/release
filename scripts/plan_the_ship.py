@@ -16,6 +16,8 @@ is recovered by running it again.
 Usage:
   plan_the_ship.py release [--by-hand]
                                      writes whether to release, and the two main commits, as outputs
+  plan_the_ship.py version-is-free VERSION APP_COMMIT
+                                     refuses a version Tato Studio already shipped from another commit
   plan_the_ship.py plan VERSION      checks the pair and writes the plan as step outputs
   plan_the_ship.py record VERSION APP_COMMIT STREAMLIB_COMMIT STREAMLIB_MAIN_COMMIT
                                      writes release.json for the pair just shipped
@@ -128,6 +130,19 @@ def why_the_runtime_cannot_carry_the_app(*, pin_is_contained, pinned_contract_ve
     return None
 
 
+def check_the_version_is_free(version, app_commit, *, app_tag_commit):
+    """Raises ShipRefused when tatolab-app already released `version` from a commit other than `app_commit`.
+
+    A run recovered by running it again finds its own tag and goes on; any other commit under the
+    same version would overwrite files get.tatolab.com serves as immutable.
+    """
+    if app_tag_commit is not None and app_tag_commit != app_commit:
+        raise ShipRefused(
+            f"Tato Studio {version} already shipped from tatolab-app {app_tag_commit}; dispatch a release with a "
+            f"version above it"
+        )
+
+
 def is_served_over_http(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, method="HEAD", headers={"Cache-Control": "no-cache", "User-Agent": USER_AGENT})) as response:
@@ -154,6 +169,13 @@ def app_release_assets_on_github(version):
         if error.code == 404:
             return set()
         raise
+
+
+def commit_of_tag_or_none(repository_url, tag):
+    try:
+        return commit_of_tag(repository_url, tag)
+    except ShipRefused:
+        return None
 
 
 def commit_of_tag(repository_url, tag):
@@ -264,6 +286,11 @@ def main(arguments):
     try:
         if arguments[:1] == ["release"] and arguments[1:] in ([], ["--by-hand"]):
             release(by_hand=arguments[1:] == ["--by-hand"])
+        elif len(arguments) == 3 and arguments[0] == "version-is-free":
+            semver_parts(arguments[1])
+            check_the_version_is_free(
+                arguments[1], arguments[2], app_tag_commit=commit_of_tag_or_none(APP_REPOSITORY_URL, f"v{arguments[1]}")
+            )
         elif len(arguments) == 2 and arguments[0] == "plan":
             plan(arguments[1])
         elif len(arguments) == 5 and arguments[0] == "record":
