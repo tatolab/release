@@ -1,0 +1,199 @@
+name: Ship
+
+# The system release: the one place that says which Tatolab runtime and Tato Studio are current.
+# streamlib and tatolab-app each publish their own versioned files to get.tatolab.com (the runtime
+# under releases/<version>/, the app under app/releases/<version>/ with the GitHub release beside
+# it), and tatolab-app's release then sends this repository an `app-ready` dispatch. This run
+# checks that both halves of that version are published, then moves every pointer a user reads in
+# one job, so a user never gets a runtime ahead of the app that carries it:
+#
+#   latest, install.sh              the runtime installer and the version it installs
+#   app/latest-mac.yml,             the installed apps' update feed, copied from the versioned
+#   app/latest-linux.yml            manifests the app's release uploaded beside its files
+#   app/tato-studio-release.json    the pair the app's release plan reads as last shipped
+#   Casks/tato-studio.rb            in tatolab/homebrew-tap
+#   release.json                    this repository's record of the current pair
+#
+# The app ships only as its runtime's version, so a version names the whole pair. A version older
+# than release.json's is a stale request and moves nothing; the same version again moves every
+# pointer again, so a failed run is recovered by running it again. Runs are serialised; a request
+# that waits behind a newer one is dropped, and the newer one still ships.
+#
+# Secrets come from Infisical's sync: the get.tatolab.com R2 token, and the Tatolab release GitHub
+# App, installed on this repository and tatolab/homebrew-tap, which pushes the cask and the record.
+on:
+  repository_dispatch:
+    types: [app-ready]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The runtime and app version to make current, X.Y.Z"
+        type: string
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GET_TATOLAB_COM_BUCKET: get-tatolab-com
+  GET_TATOLAB_COM_URL: https://get.tatolab.com
+
+jobs:
+  plan:
+    name: Check the pair
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ships: ${{ steps.plan.outputs.ships }}
+      version: ${{ steps.plan.outputs.version }}
+      app_commit: ${{ steps.plan.outputs.app_commit }}
+      streamlib_commit: ${{ steps.plan.outputs.streamlib_commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ github.event.client_payload.version || inputs.version }}
+        run: python3 scripts/plan_the_ship.py plan "$REQUESTED_VERSION"
+
+  ship:
+    name: Make ${{ needs.plan.outputs.version }} current
+    needs: plan
+    if: needs.plan.outputs.ships == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Every secret the run reads is set
+        env:
+          CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TATOLAB_RELEASE_APP_ID: ${{ secrets.TATOLAB_RELEASE_APP_ID }}
+          TATOLAB_RELEASE_APP_PRIVATE_KEY: ${{ secrets.TATOLAB_RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          missing_secrets=()
+          for required_secret in CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY \
+            CLOUDFLARE_ACCOUNT_ID TATOLAB_RELEASE_APP_ID TATOLAB_RELEASE_APP_PRIVATE_KEY; do
+            [ -n "${!required_secret}" ] || missing_secrets+=("$required_secret")
+          done
+          if [ ${#missing_secrets[@]} -gt 0 ]; then
+            echo "::error::not set in the repository's secrets (Infisical sync): ${missing_secrets[*]}"
+            exit 1
+          fi
+
+      - id: release-app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.TATOLAB_RELEASE_APP_ID }}
+          private-key: ${{ secrets.TATOLAB_RELEASE_APP_PRIVATE_KEY }}
+          owner: tatolab
+          repositories: release,homebrew-tap
+
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ steps.release-app-token.outputs.token }}
+
+      # Everything a pointer will name, taken from its versioned home before any pointer moves.
+      - name: Collect what the pointers name
+        env:
+          STREAMLIB_COMMIT: ${{ needs.plan.outputs.streamlib_commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p pointers
+          curl -fsSL -H "Cache-Control: no-cache" -o pointers/latest-mac.yml "$GET_TATOLAB_COM_URL/app/releases/$VERSION/latest-mac.yml"
+          curl -fsSL -H "Cache-Control: no-cache" -o pointers/latest-linux.yml "$GET_TATOLAB_COM_URL/app/releases/$VERSION/latest-linux.yml"
+          curl -fsSL -o pointers/install.sh "https://raw.githubusercontent.com/tatolab/streamlib/$STREAMLIB_COMMIT/installer/install.sh"
+          curl -fsSL -o "pointers/Tato-Studio-$VERSION-arm64.dmg" "$GET_TATOLAB_COM_URL/app/releases/$VERSION/Tato-Studio-$VERSION-arm64.dmg"
+          printf '%s\n' "$VERSION" > pointers/latest
+
+      # R2 through its S3 API. The checksum settings are the ones Cloudflare's R2 docs give for the
+      # AWS CLI, whose default checksums R2 does not accept. The app's feed moves before `latest`, so
+      # a fresh install never gets a runtime newer than the app the feed offers.
+      - name: Move get.tatolab.com's pointers
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          APP_COMMIT: ${{ needs.plan.outputs.app_commit }}
+        run: |
+          set -euo pipefail
+          r2_endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+          put_object() {
+            aws s3 cp --endpoint-url "$r2_endpoint" --only-show-errors \
+              --content-type "$3" --cache-control "$4" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
+          }
+          printf '{"app_version":"%s","streamlib_version":"%s","app_commit":"%s"}\n' "$VERSION" "$VERSION" "$APP_COMMIT" \
+            > pointers/tato-studio-release.json
+          put_object pointers/latest-mac.yml app/latest-mac.yml "text/yaml; charset=utf-8" "no-cache"
+          put_object pointers/latest-linux.yml app/latest-linux.yml "text/yaml; charset=utf-8" "no-cache"
+          put_object pointers/tato-studio-release.json app/tato-studio-release.json "application/json" "no-cache"
+          put_object pointers/install.sh install.sh "text/plain; charset=utf-8" "public, max-age=300"
+          put_object pointers/latest latest "text/plain; charset=utf-8" "public, max-age=300"
+
+      - name: get.tatolab.com serves the new pointers
+        run: |
+          set -euo pipefail
+          for pointer in app/latest-mac.yml app/latest-linux.yml install.sh latest; do
+            curl -fsSL -H "Cache-Control: no-cache" "$GET_TATOLAB_COM_URL/$pointer?ship=$GITHUB_RUN_ID" | cmp - "pointers/${pointer#app/}" \
+              || { echo "::error::get.tatolab.com/$pointer is not the one this run wrote"; exit 1; }
+          done
+
+      # The cask's template and the script that fills it live with the app, at the commit released.
+      - uses: actions/checkout@v5
+        with:
+          repository: tatolab/tatolab-app
+          ref: ${{ needs.plan.outputs.app_commit }}
+          path: tatolab-app
+          persist-credentials: false
+          sparse-checkout: |
+            apps/tato-app/scripts/bump-homebrew-cask.sh
+            apps/tato-app/packaging/homebrew
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/checkout@v5
+        with:
+          repository: tatolab/homebrew-tap
+          path: homebrew-tap
+          token: ${{ steps.release-app-token.outputs.token }}
+
+      - name: Bump the Homebrew cask
+        run: |
+          set -euo pipefail
+          tatolab-app/apps/tato-app/scripts/bump-homebrew-cask.sh "$VERSION" "pointers/Tato-Studio-$VERSION-arm64.dmg" homebrew-tap
+          cd homebrew-tap
+          git add -A
+          if git diff --cached --quiet; then
+            echo "the cask already names Tato Studio $VERSION"
+            exit 0
+          fi
+          git -c user.name="tatolab-release[bot]" -c user.email="tatolab-release[bot]@users.noreply.github.com" \
+            commit -q -m "tato-studio $VERSION"
+          git push origin HEAD
+
+      - name: Record the pair
+        env:
+          APP_COMMIT: ${{ needs.plan.outputs.app_commit }}
+          STREAMLIB_COMMIT: ${{ needs.plan.outputs.streamlib_commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/plan_the_ship.py record "$VERSION" "$APP_COMMIT" "$STREAMLIB_COMMIT"
+          git add release.json
+          if git diff --cached --quiet; then
+            echo "release.json already records $VERSION"
+            exit 0
+          fi
+          git -c user.name="tatolab-release[bot]" -c user.email="tatolab-release[bot]@users.noreply.github.com" \
+            commit -q -m "release $VERSION"
+          git push origin HEAD
