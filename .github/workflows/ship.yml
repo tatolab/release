@@ -10,6 +10,7 @@ name: Ship
 #   cut                    streamlib's version and tag, from streamlib's main
 #   publish-the-runtime    the runtime's distributions, its Linux tarball under releases/<version>/
 #   publish-the-modules    the module wheels, which no pointer names
+#   check-the-version      that the app never shipped this version from another commit
 #   build-the-app          Tato Studio of the same version, over that runtime, from the app's main
 #   ship                   the app's files under app/releases/<version>/ and its GitHub release,
 #                          then every pointer a user reads, in one job:
@@ -104,9 +105,27 @@ jobs:
       dry_run: false
     secrets: inherit
 
+  # The app's version is the runtime's, so a runtime cut at a version the app already shipped from
+  # another commit (the app ran ahead of the runtime before this repository released both) builds
+  # nothing.
+  check-the-version:
+    name: The version is free for the app
+    needs: [plan, cut]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - env:
+          VERSION: ${{ needs.cut.outputs.release_version }}
+          APP_COMMIT: ${{ needs.plan.outputs.app_commit }}
+        run: python3 scripts/plan_the_ship.py version-is-free "$VERSION" "$APP_COMMIT"
+
   build-the-app:
     name: Build Tato Studio
-    needs: [plan, cut, publish-the-runtime]
+    needs: [plan, cut, publish-the-runtime, check-the-version]
     uses: tatolab/tatolab-app/.github/workflows/build-app.yml@main
     with:
       app_commit: ${{ needs.plan.outputs.app_commit }}

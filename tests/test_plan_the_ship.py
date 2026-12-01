@@ -98,6 +98,18 @@ class WhetherARunReleases(unittest.TestCase):
         )
 
 
+class AFreeVersion(unittest.TestCase):
+    def test_a_version_the_app_never_shipped_is_free(self):
+        plan_the_ship.check_the_version_is_free("0.72.0", "a1", app_tag_commit=None)
+
+    def test_a_rerun_of_the_same_commit_is_free(self):
+        plan_the_ship.check_the_version_is_free("0.72.0", "a1", app_tag_commit="a1")
+
+    def test_a_version_the_app_shipped_from_another_commit_is_refused(self):
+        with self.assertRaisesRegex(plan_the_ship.ShipRefused, "already shipped from tatolab-app a0"):
+            plan_the_ship.check_the_version_is_free("0.72.0", "a1", app_tag_commit="a0")
+
+
 class UpdateManifests(unittest.TestCase):
     def test_the_version_line_is_read(self):
         self.assertEqual(plan_the_ship.update_manifest_version("version: 0.72.0\nfiles:\n  - url: x\n"), "0.72.0")
