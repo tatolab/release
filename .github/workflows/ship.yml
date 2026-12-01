@@ -19,8 +19,9 @@ name: Ship
 # pointer again, so a failed run is recovered by running it again. Runs are serialised; a request
 # that waits behind a newer one is dropped, and the newer one still ships.
 #
-# Secrets come from Infisical's sync: the get.tatolab.com R2 token, and the Tatolab release GitHub
-# App, installed on this repository and tatolab/homebrew-tap, which pushes the cask and the record.
+# Secrets come from Infisical's sync: the get.tatolab.com R2 token, and TATOLAB_RELEASE_TOKEN, a
+# fine-grained token with contents read and write on this repository and tatolab/homebrew-tap,
+# which pushes the cask and the record (and, from tatolab-app, sends the dispatch).
 on:
   repository_dispatch:
     types: [app-ready]
@@ -77,12 +78,11 @@ jobs:
           CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID }}
           CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TATOLAB_RELEASE_APP_ID: ${{ secrets.TATOLAB_RELEASE_APP_ID }}
-          TATOLAB_RELEASE_APP_PRIVATE_KEY: ${{ secrets.TATOLAB_RELEASE_APP_PRIVATE_KEY }}
+          TATOLAB_RELEASE_TOKEN: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
         run: |
           missing_secrets=()
           for required_secret in CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY \
-            CLOUDFLARE_ACCOUNT_ID TATOLAB_RELEASE_APP_ID TATOLAB_RELEASE_APP_PRIVATE_KEY; do
+            CLOUDFLARE_ACCOUNT_ID TATOLAB_RELEASE_TOKEN; do
             [ -n "${!required_secret}" ] || missing_secrets+=("$required_secret")
           done
           if [ ${#missing_secrets[@]} -gt 0 ]; then
@@ -90,17 +90,9 @@ jobs:
             exit 1
           fi
 
-      - id: release-app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.TATOLAB_RELEASE_APP_ID }}
-          private-key: ${{ secrets.TATOLAB_RELEASE_APP_PRIVATE_KEY }}
-          owner: tatolab
-          repositories: release,homebrew-tap
-
       - uses: actions/checkout@v5
         with:
-          token: ${{ steps.release-app-token.outputs.token }}
+          token: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
 
       # Everything a pointer will name, taken from its versioned home before any pointer moves.
       - name: Collect what the pointers name
@@ -166,7 +158,7 @@ jobs:
         with:
           repository: tatolab/homebrew-tap
           path: homebrew-tap
-          token: ${{ steps.release-app-token.outputs.token }}
+          token: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
 
       - name: Bump the Homebrew cask
         run: |
