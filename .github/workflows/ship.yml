@@ -46,7 +46,7 @@ env:
 jobs:
   plan:
     name: Check the pair
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       ships: ${{ steps.plan.outputs.ships }}
@@ -54,7 +54,7 @@ jobs:
       app_commit: ${{ steps.plan.outputs.app_commit }}
       streamlib_commit: ${{ steps.plan.outputs.streamlib_commit }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -68,7 +68,7 @@ jobs:
     name: Make ${{ needs.plan.outputs.version }} current
     needs: plan
     if: needs.plan.outputs.ships == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -90,7 +90,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
 
@@ -143,7 +143,7 @@ jobs:
           done
 
       # The cask's template and the script that fills it live with the app, at the commit released.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: tatolab/tatolab-app
           ref: ${{ needs.plan.outputs.app_commit }}
@@ -154,7 +154,7 @@ jobs:
             apps/tato-app/packaging/homebrew
           sparse-checkout-cone-mode: false
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: tatolab/homebrew-tap
           path: homebrew-tap
