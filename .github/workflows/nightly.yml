@@ -1,0 +1,44 @@
+name: Nightly
+
+# Once a day, points nightly at the version dev serves, so an app following nightly takes at most
+# one update a day. Nothing is rebuilt; a day dev did not move moves nothing.
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Read what dev and nightly serve
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      dev_version: ${{ steps.dev.outputs.version }}
+      nightly_version: ${{ steps.nightly.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: dev
+        run: python3 scripts/plan_the_ship.py channel-version dev
+
+      - id: nightly
+        run: python3 scripts/plan_the_ship.py channel-version nightly
+
+  move-nightly:
+    name: Move nightly
+    needs: plan
+    if: needs.plan.outputs.dev_version != needs.plan.outputs.nightly_version
+    uses: ./.github/workflows/move-channel.yml
+    with:
+      channels: nightly
+      version: ${{ needs.plan.outputs.dev_version }}
+    secrets: inherit

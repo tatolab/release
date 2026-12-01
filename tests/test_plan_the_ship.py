@@ -8,7 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import plan_the_ship  # noqa: E402
 
-RECORD_BEFORE_THE_FIRST_MATCHED_RELEASE = {"runtime_version": "0.71.7", "app_version": "0.71.8"}
+RECORD_BEFORE_THE_FIRST_MATCHED_RELEASE = plan_the_ship.read_the_release_record(
+    '{"runtime_version": "0.71.7", "app_version": "0.71.8", "app_commit": "a0", "streamlib_commit": "s0"}'
+)
 
 
 def published(version, *, leave_out=(), manifest_version=None, release_assets=None):
@@ -62,7 +64,7 @@ class ThePair(unittest.TestCase):
 
 
 class WhetherARunReleases(unittest.TestCase):
-    RECORD = {"streamlib_main_commit": "s1", "app_commit": "a1"}
+    RECORD = {"last_release": {"streamlib_main_commit": "s1", "app_commit": "a1"}}
 
     def test_nothing_moved_releases_nothing(self):
         self.assertFalse(plan_the_ship.main_moved(self.RECORD, "s1", "a1"))
@@ -72,7 +74,7 @@ class WhetherARunReleases(unittest.TestCase):
         self.assertTrue(plan_the_ship.main_moved(self.RECORD, "s1", "a2"))
 
     def test_a_record_from_before_main_commits_were_kept_releases(self):
-        self.assertTrue(plan_the_ship.main_moved({"app_commit": "a1"}, "s1", "a1"))
+        self.assertTrue(plan_the_ship.main_moved({"last_release": {"app_commit": "a1"}}, "s1", "a1"))
 
     def test_a_runtime_that_carries_the_pin_and_its_contract_can_carry_the_app(self):
         self.assertIsNone(
@@ -108,6 +110,20 @@ class AFreeVersion(unittest.TestCase):
     def test_a_version_the_app_shipped_from_another_commit_is_refused(self):
         with self.assertRaisesRegex(plan_the_ship.ShipRefused, "already shipped from tatolab-app a0"):
             plan_the_ship.check_the_version_is_free("0.72.0", "a1", app_tag_commit="a0")
+
+
+class TheReleaseRecord(unittest.TestCase):
+    def test_a_record_from_before_channels_serves_its_newest_version_on_every_channel(self):
+        self.assertEqual(RECORD_BEFORE_THE_FIRST_MATCHED_RELEASE["channels"], {"dev": "0.71.8", "nightly": "0.71.8", "stable": "0.71.8"})
+        self.assertEqual(RECORD_BEFORE_THE_FIRST_MATCHED_RELEASE["last_release"]["version"], "0.71.8")
+
+    def test_a_record_with_channels_is_read_as_it_is(self):
+        record = {"last_release": {"version": "0.72.0"}, "channels": {"dev": "0.72.0", "nightly": "0.71.9", "stable": "0.71.2"}}
+        self.assertEqual(plan_the_ship.read_the_release_record(__import__("json").dumps(record)), record)
+
+    def test_an_unknown_channel_is_refused_with_the_channels_named(self):
+        with self.assertRaisesRegex(plan_the_ship.ShipRefused, "dev, nightly, stable"):
+            plan_the_ship.check_the_channel("beta")
 
 
 class UpdateManifests(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Copyright (c) 2025 Tatolab LLC
 # SPDX-License-Identifier: GPL-3.0-only
-"""Decides what ship.yml releases, whether it may move every pointer, and records what it shipped.
+"""Decides what ship.yml releases, whether a channel may move to a pair, and records both.
 
 `release` decides whether a run releases at all: it does when streamlib's or tatolab-app's main
 moved since the pair release.json records, or when the run was dispatched by hand, and only when
@@ -13,14 +13,22 @@ paths and on the app's GitHub release. A version older than the pair release.jso
 stale request and ships nothing; the same version again moves the pointers again, so a failed run
 is recovered by running it again.
 
+release.json records the pair the last release built (`last_release`), which `release` compares
+both mains against, and the version each channel serves (`channels`): dev, nightly and stable.
+
 Usage:
   plan_the_ship.py release [--by-hand]
                                      writes whether to release, and the two main commits, as outputs
   plan_the_ship.py version-is-free VERSION APP_COMMIT
                                      refuses a version Tato Studio already shipped from another commit
-  plan_the_ship.py plan VERSION      checks the pair and writes the plan as step outputs
+  plan_the_ship.py plan VERSION      checks a just-built pair, refusing one older than the last release
+  plan_the_ship.py pair VERSION      checks any published pair, as a promotion does, and writes its commits
   plan_the_ship.py record VERSION APP_COMMIT STREAMLIB_COMMIT STREAMLIB_MAIN_COMMIT
-                                     writes release.json for the pair just shipped
+                                     records the pair a release just built as the last release
+  plan_the_ship.py record-channel CHANNEL VERSION
+                                     records the version CHANNEL now serves
+  plan_the_ship.py channel-version CHANNEL
+                                     writes the version CHANNEL serves as the step output `version`
 
 GITHUB_OUTPUT, when set, is where `plan` appends its outputs; GITHUB_TOKEN, when set, authenticates
 the GitHub API read of the app's release.
@@ -50,6 +58,8 @@ USER_AGENT = "tatolab-release"
 
 SEMVER_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
+CHANNELS = ("dev", "nightly", "stable")
+
 
 class ShipRefused(Exception):
     """The pair is not ready to ship; the message says what is missing."""
@@ -63,7 +73,29 @@ def semver_parts(version):
 
 
 def newest_recorded_version(release_record):
-    return max((release_record["runtime_version"], release_record["app_version"]), key=semver_parts)
+    return release_record["last_release"]["version"]
+
+
+def read_the_release_record(text):
+    """release.json as `last_release` and `channels`; a record from before channels names one pair every channel served."""
+    record = json.loads(text)
+    if "last_release" in record:
+        return record
+    version = max((record["runtime_version"], record["app_version"]), key=semver_parts)
+    return {
+        "last_release": {
+            "version": version,
+            "app_commit": record["app_commit"],
+            "streamlib_commit": record["streamlib_commit"],
+            "streamlib_main_commit": record.get("streamlib_main_commit", ""),
+        },
+        "channels": {channel: version for channel in CHANNELS},
+    }
+
+
+def check_the_channel(channel):
+    if channel not in CHANNELS:
+        raise ShipRefused(f"no channel named {channel!r}: the channels are {', '.join(CHANNELS)}")
 
 
 def is_stale(version, release_record):
@@ -112,10 +144,8 @@ def check_the_pair(version, *, is_served, read_text, app_release_assets):
 
 def main_moved(release_record, streamlib_main_commit, app_main_commit):
     """True when either repository's main is not the commit release.json says was last released."""
-    return (
-        release_record.get("streamlib_main_commit") != streamlib_main_commit
-        or release_record.get("app_commit") != app_main_commit
-    )
+    last_release = release_record["last_release"]
+    return last_release.get("streamlib_main_commit") != streamlib_main_commit or last_release.get("app_commit") != app_main_commit
 
 
 def why_the_runtime_cannot_carry_the_app(*, pin_is_contained, pinned_contract_version, main_contract_version):
@@ -225,11 +255,16 @@ def write_outputs(outputs):
 
 def plan(version):
     semver_parts(version)
-    release_record = json.loads(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
     if is_stale(version, release_record):
         print(f"::notice::{version} is older than {newest_recorded_version(release_record)}, which release.json records: nothing moves")
         write_outputs({"ships": "false", "version": version})
         return
+    pair(version)
+
+
+def pair(version):
+    semver_parts(version)
     check_the_pair(
         version,
         is_served=is_served_over_http,
@@ -247,7 +282,7 @@ def plan(version):
 
 
 def release(by_hand):
-    release_record = json.loads(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
     streamlib_main_commit = main_commit_of(STREAMLIB_REPOSITORY_URL)
     app_main_commit = main_commit_of(APP_REPOSITORY_URL)
     outputs = {"streamlib_main_commit": streamlib_main_commit, "app_commit": app_main_commit}
@@ -270,16 +305,34 @@ def release(by_hand):
     write_outputs({"releases": "true", **outputs})
 
 
+def write_the_release_record(release_record):
+    RELEASE_RECORD_PATH.write_text(f"{json.dumps(release_record, indent=2)}\n", encoding="utf-8")
+
+
 def record(version, app_commit, streamlib_commit, streamlib_main_commit):
     semver_parts(version)
-    release_record = {
-        "runtime_version": version,
-        "app_version": version,
+    release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    release_record["last_release"] = {
+        "version": version,
         "app_commit": app_commit,
         "streamlib_commit": streamlib_commit,
         "streamlib_main_commit": streamlib_main_commit,
     }
-    RELEASE_RECORD_PATH.write_text(f"{json.dumps(release_record, indent=2)}\n", encoding="utf-8")
+    write_the_release_record(release_record)
+
+
+def record_channel(channel, version):
+    check_the_channel(channel)
+    semver_parts(version)
+    release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    release_record["channels"][channel] = version
+    write_the_release_record(release_record)
+
+
+def channel_version(channel):
+    check_the_channel(channel)
+    release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    write_outputs({"version": release_record["channels"][channel]})
 
 
 def main(arguments):
@@ -293,8 +346,14 @@ def main(arguments):
             )
         elif len(arguments) == 2 and arguments[0] == "plan":
             plan(arguments[1])
+        elif len(arguments) == 2 and arguments[0] == "pair":
+            pair(arguments[1])
         elif len(arguments) == 5 and arguments[0] == "record":
             record(*arguments[1:])
+        elif len(arguments) == 3 and arguments[0] == "record-channel":
+            record_channel(*arguments[1:])
+        elif len(arguments) == 2 and arguments[0] == "channel-version":
+            channel_version(arguments[1])
         else:
             sys.exit(__doc__)
     except ShipRefused as refusal:
