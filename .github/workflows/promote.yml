@@ -1,0 +1,33 @@
+name: Promote
+
+# Points nightly or stable at a pair an earlier release already published, from the Actions tab:
+# a tested version goes to stable, and stable can go back to an earlier version the same way.
+# Nothing is rebuilt; move-channel.yml checks the pair is fully published before any pointer moves.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published version to promote, X.Y.Z"
+        type: string
+        required: true
+      channel:
+        description: "The channel that serves it from now on"
+        type: choice
+        options: [stable, nightly]
+        default: stable
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.version }} to ${{ inputs.channel }}
+    uses: ./.github/workflows/move-channel.yml
+    with:
+      channels: ${{ inputs.channel }}
+      version: ${{ inputs.version }}
+    secrets: inherit
