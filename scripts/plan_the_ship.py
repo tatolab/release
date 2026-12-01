@@ -1,15 +1,23 @@
 # Copyright (c) 2025 Tatolab LLC
 # SPDX-License-Identifier: GPL-3.0-only
-"""Decides whether ship.yml moves every pointer to one version, and records the pair it moved them to.
+"""Decides what ship.yml releases, whether it may move every pointer, and records what it shipped.
 
-A version ships only as a pair: the Tatolab runtime and Tato Studio of the same X.Y.Z, both already
-on get.tatolab.com under their versioned paths and on the app's GitHub release. A version older
-than the pair release.json records is a stale request and ships nothing; the same version again
-moves the pointers again, so a failed run is recovered by running it again.
+`release` decides whether a run releases at all: it does when streamlib's or tatolab-app's main
+moved since the pair release.json records, or when the run was dispatched by hand, and only when
+streamlib's main contains the streamlib commit the app's runtime client is pinned to and serves
+that commit's control contract version, since the app's build refuses any other runtime.
+
+`plan VERSION` decides whether the pointers may move: a version ships only as a pair, the Tatolab
+runtime and Tato Studio of the same X.Y.Z, both already on get.tatolab.com under their versioned
+paths and on the app's GitHub release. A version older than the pair release.json records is a
+stale request and ships nothing; the same version again moves the pointers again, so a failed run
+is recovered by running it again.
 
 Usage:
+  plan_the_ship.py release [--by-hand]
+                                     writes whether to release, and the two main commits, as outputs
   plan_the_ship.py plan VERSION      checks the pair and writes the plan as step outputs
-  plan_the_ship.py record VERSION APP_COMMIT STREAMLIB_COMMIT
+  plan_the_ship.py record VERSION APP_COMMIT STREAMLIB_COMMIT STREAMLIB_MAIN_COMMIT
                                      writes release.json for the pair just shipped
 
 GITHUB_OUTPUT, when set, is where `plan` appends its outputs; GITHUB_TOKEN, when set, authenticates
@@ -29,6 +37,10 @@ GET_TATOLAB_COM_URL = "https://get.tatolab.com"
 STREAMLIB_REPOSITORY_URL = "https://github.com/tatolab/streamlib"
 APP_REPOSITORY_URL = "https://github.com/tatolab/tatolab-app"
 APP_RELEASES_API_URL = "https://api.github.com/repos/tatolab/tatolab-app/releases/tags"
+STREAMLIB_RAW_FILES_URL = "https://raw.githubusercontent.com/tatolab/streamlib"
+APP_RAW_FILES_URL = "https://raw.githubusercontent.com/tatolab/tatolab-app"
+RUNTIME_CLIENT_PIN_PATH = "apps/tato-app/tatolab-runtime-client-pin.json"
+CONTROL_CONTRACT_PATH = "sdk/tatolab-runtime-client/contract.json"
 RELEASE_RECORD_PATH = Path(__file__).resolve().parent.parent / "release.json"
 
 # get.tatolab.com's Cloudflare front answers urllib's default user agent with 403.
@@ -96,6 +108,26 @@ def check_the_pair(version, *, is_served, read_text, app_release_assets):
         raise ShipRefused(f"tatolab-app's v{version} GitHub release carries no {dmg}, which the cask points at")
 
 
+def main_moved(release_record, streamlib_main_commit, app_main_commit):
+    """True when either repository's main is not the commit release.json says was last released."""
+    return (
+        release_record.get("streamlib_main_commit") != streamlib_main_commit
+        or release_record.get("app_commit") != app_main_commit
+    )
+
+
+def why_the_runtime_cannot_carry_the_app(*, pin_is_contained, pinned_contract_version, main_contract_version):
+    """None when streamlib's main can be released under the app, else the reason it cannot."""
+    if not pin_is_contained:
+        return "streamlib's main does not contain the streamlib commit the app's runtime client is pinned to"
+    if pinned_contract_version != main_contract_version:
+        return (
+            f"streamlib's main serves control contract version {main_contract_version}, and the app's runtime client "
+            f"is pinned to a commit serving version {pinned_contract_version}"
+        )
+    return None
+
+
 def is_served_over_http(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, method="HEAD", headers={"Cache-Control": "no-cache", "User-Agent": USER_AGENT})) as response:
@@ -139,6 +171,28 @@ def commit_of_tag(repository_url, tag):
     return commit
 
 
+def main_commit_of(repository_url):
+    listing = subprocess.run(
+        ["git", "ls-remote", repository_url, "refs/heads/main"], check=True, capture_output=True, text=True
+    ).stdout
+    return listing.split("\t")[0]
+
+
+def contract_version_at(commit):
+    contract = json.loads(read_text_over_http(f"{STREAMLIB_RAW_FILES_URL}/{commit}/{CONTROL_CONTRACT_PATH}"))
+    return contract["info"]["x-contract-version"]
+
+
+def streamlib_contains(ancestor, descendant):
+    """True when streamlib's `descendant` has `ancestor` in its history."""
+    directory = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "streamlib-ancestry"
+    subprocess.run(["git", "init", "-q", str(directory)], check=True)
+    subprocess.run(
+        ["git", "-C", str(directory), "fetch", "-q", "--filter=tree:0", STREAMLIB_REPOSITORY_URL, descendant], check=True
+    )
+    return subprocess.run(["git", "-C", str(directory), "merge-base", "--is-ancestor", ancestor, "FETCH_HEAD"]).returncode == 0
+
+
 def write_outputs(outputs):
     lines = "".join(f"{name}={value}\n" for name, value in outputs.items())
     sys.stdout.write(lines)
@@ -170,22 +224,49 @@ def plan(version):
     )
 
 
-def record(version, app_commit, streamlib_commit):
+def release(by_hand):
+    release_record = json.loads(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
+    streamlib_main_commit = main_commit_of(STREAMLIB_REPOSITORY_URL)
+    app_main_commit = main_commit_of(APP_REPOSITORY_URL)
+    outputs = {"streamlib_main_commit": streamlib_main_commit, "app_commit": app_main_commit}
+    if not by_hand and not main_moved(release_record, streamlib_main_commit, app_main_commit):
+        print("::notice::neither streamlib's nor tatolab-app's main moved since the last release: nothing to release")
+        write_outputs({"releases": "false", **outputs})
+        return
+    pinned_commit = json.loads(read_text_over_http(f"{APP_RAW_FILES_URL}/{app_main_commit}/{RUNTIME_CLIENT_PIN_PATH}"))[
+        "streamlib_commit"
+    ]
+    reason = why_the_runtime_cannot_carry_the_app(
+        pin_is_contained=streamlib_contains(pinned_commit, streamlib_main_commit),
+        pinned_contract_version=contract_version_at(pinned_commit),
+        main_contract_version=contract_version_at(streamlib_main_commit),
+    )
+    if reason is not None:
+        print(f"::warning::{reason}: nothing is released until they agree")
+        write_outputs({"releases": "false", **outputs})
+        return
+    write_outputs({"releases": "true", **outputs})
+
+
+def record(version, app_commit, streamlib_commit, streamlib_main_commit):
     semver_parts(version)
     release_record = {
         "runtime_version": version,
         "app_version": version,
         "app_commit": app_commit,
         "streamlib_commit": streamlib_commit,
+        "streamlib_main_commit": streamlib_main_commit,
     }
     RELEASE_RECORD_PATH.write_text(f"{json.dumps(release_record, indent=2)}\n", encoding="utf-8")
 
 
 def main(arguments):
     try:
-        if len(arguments) == 2 and arguments[0] == "plan":
+        if arguments[:1] == ["release"] and arguments[1:] in ([], ["--by-hand"]):
+            release(by_hand=arguments[1:] == ["--by-hand"])
+        elif len(arguments) == 2 and arguments[0] == "plan":
             plan(arguments[1])
-        elif len(arguments) == 4 and arguments[0] == "record":
+        elif len(arguments) == 5 and arguments[0] == "record":
             record(*arguments[1:])
         else:
             sys.exit(__doc__)

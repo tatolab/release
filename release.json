@@ -1,6 +1,7 @@
 {
-  "runtime_version": "0.71.7",
-  "app_version": "0.71.8",
-  "app_commit": "abd1ae8b852b50d481515fc32a12473be0a1ac3f",
-  "streamlib_commit": ""
+  "runtime_version": "0.71.8",
+  "app_version": "0.71.10",
+  "app_commit": "96ad321969910b14b867467bafe1ecd9277d240e",
+  "streamlib_commit": "",
+  "streamlib_main_commit": ""
 }
