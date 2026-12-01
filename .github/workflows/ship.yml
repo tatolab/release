@@ -69,9 +69,12 @@ jobs:
           persist-credentials: false
 
       - id: plan
-        env:
-          BY_HAND: ${{ github.event_name == 'workflow_dispatch' && '--by-hand' || '' }}
-        run: python3 scripts/plan_the_ship.py release $BY_HAND
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            python3 scripts/plan_the_ship.py release --by-hand
+          else
+            python3 scripts/plan_the_ship.py release
+          fi
 
   cut:
     name: Cut streamlib's version
