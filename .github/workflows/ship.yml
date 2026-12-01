@@ -14,8 +14,9 @@ name: Ship
 #   build-the-app          Tato Studio of the same version, over that runtime, from the app's main
 #   ship                   the app's files under app/releases/<version>/ and its GitHub release,
 #                          and release.json's record of the last release
-#   move-the-channels      the release channels' pointers on get.tatolab.com, the Homebrew cask
-#                          and release.json's channels, in one job (move-channel.yml)
+#   move-the-channels      dev's pointers on get.tatolab.com and release.json's record of dev
+#                          (move-channel.yml); nightly.yml and promote.yml move the others, and
+#                          promote.yml the Homebrew cask with stable
 #
 # So a user never gets a runtime ahead of the app that carries it, and an app-only merge ships over
 # a runtime of its own version. Runs are serialised: a merge that lands while one runs is released
@@ -244,15 +245,14 @@ jobs:
             commit -q -m "release $VERSION"
           git push origin HEAD
 
-  # Until the app follows a release channel, every installed app reads stable's feed, so a release
-  # moves all three channels; once it does, a release moves dev alone, nightly.yml moves nightly
-  # and promote.yml moves stable.
+  # A release moves dev alone: nightly.yml moves nightly once a day, and promote.yml moves stable.
+  # Tato Studio follows a channel from 0.71.18, the last release that moved all three.
   move-the-channels:
     name: Move the channels
     needs: [cut, ship]
     if: needs.ship.outputs.ships == 'true'
     uses: ./.github/workflows/move-channel.yml
     with:
-      channels: dev nightly stable
+      channels: dev
       version: ${{ needs.cut.outputs.release_version }}
     secrets: inherit
