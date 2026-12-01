@@ -61,6 +61,43 @@ class ThePair(unittest.TestCase):
             plan_the_ship.check_the_pair("0.72.0", **published("0.72.0", release_assets=set()))
 
 
+class WhetherARunReleases(unittest.TestCase):
+    RECORD = {"streamlib_main_commit": "s1", "app_commit": "a1"}
+
+    def test_nothing_moved_releases_nothing(self):
+        self.assertFalse(plan_the_ship.main_moved(self.RECORD, "s1", "a1"))
+
+    def test_a_streamlib_merge_or_an_app_merge_releases(self):
+        self.assertTrue(plan_the_ship.main_moved(self.RECORD, "s2", "a1"))
+        self.assertTrue(plan_the_ship.main_moved(self.RECORD, "s1", "a2"))
+
+    def test_a_record_from_before_main_commits_were_kept_releases(self):
+        self.assertTrue(plan_the_ship.main_moved({"app_commit": "a1"}, "s1", "a1"))
+
+    def test_a_runtime_that_carries_the_pin_and_its_contract_can_carry_the_app(self):
+        self.assertIsNone(
+            plan_the_ship.why_the_runtime_cannot_carry_the_app(
+                pin_is_contained=True, pinned_contract_version=5, main_contract_version=5
+            )
+        )
+
+    def test_a_runtime_without_the_pinned_commit_cannot(self):
+        self.assertIn(
+            "does not contain",
+            plan_the_ship.why_the_runtime_cannot_carry_the_app(
+                pin_is_contained=False, pinned_contract_version=5, main_contract_version=5
+            ),
+        )
+
+    def test_a_runtime_serving_another_contract_version_cannot(self):
+        self.assertIn(
+            "control contract version 6",
+            plan_the_ship.why_the_runtime_cannot_carry_the_app(
+                pin_is_contained=True, pinned_contract_version=5, main_contract_version=6
+            ),
+        )
+
+
 class UpdateManifests(unittest.TestCase):
     def test_the_version_line_is_read(self):
         self.assertEqual(plan_the_ship.update_manifest_version("version: 0.72.0\nfiles:\n  - url: x\n"), "0.72.0")
