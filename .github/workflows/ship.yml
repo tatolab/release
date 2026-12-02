@@ -7,6 +7,7 @@ name: Ship
 #
 #   plan                   whether anything moved since release.json's pair, and whether the app's
 #                          main can run over streamlib's main (plan_the_ship.py release)
+#   check-the-app-types    that the app's main type-checks over streamlib's main's control client
 #   cut                    streamlib's version and tag, from streamlib's main
 #   publish-the-runtime    the runtime's distributions, its Linux tarball under releases/<version>/
 #   publish-the-modules    the module wheels, which no pointer names
@@ -73,9 +74,63 @@ jobs:
             python3 scripts/plan_the_ship.py release
           fi
 
+  # The app's build type-checks it against the control client of the runtime it carries, streamlib's
+  # main at the cut, and a contract addition the app's main does not handle yet fails that build only
+  # after the version is cut, the runtime published and the macOS runners taken. The same check runs
+  # here first, on Linux and in minutes, over the client streamlib's main holds.
+  check-the-app-types:
+    name: Tato Studio type-checks over streamlib's main
+    needs: plan
+    if: needs.plan.outputs.releases == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: tatolab/tatolab-app
+          ref: ${{ needs.plan.outputs.app_commit }}
+          path: tatolab-app
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: tatolab/streamlib
+          ref: ${{ needs.plan.outputs.streamlib_main_commit }}
+          path: streamlib
+          sparse-checkout: sdk/tatolab-runtime-client
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tatolab-app/package-lock.json
+
+      - name: Install the app's dependencies
+        working-directory: tatolab-app
+        run: npm ci
+
+      # Placed the way the app's build places the client of the runtime unit it carries, which is
+      # streamlib's sdk/tatolab-runtime-client copied into lib/tatolab/runtime-client.
+      - name: Place the control client streamlib's main holds
+        working-directory: tatolab-app
+        env:
+          STREAMLIB_MAIN_COMMIT: ${{ needs.plan.outputs.streamlib_main_commit }}
+        run: |
+          set -euo pipefail
+          runtime_unit="$RUNNER_TEMP/streamlib-main-runtime-unit"
+          mkdir -p "$runtime_unit/lib/tatolab"
+          cp -R "$GITHUB_WORKSPACE/streamlib/sdk/tatolab-runtime-client" "$runtime_unit/lib/tatolab/runtime-client"
+          echo "$STREAMLIB_MAIN_COMMIT" > "$runtime_unit/streamlib-commit"
+          apps/tato-app/scripts/place-tatolab-runtime-client.sh --from-runtime-unit "$runtime_unit"
+
+      - name: The app type-checks
+        working-directory: tatolab-app
+        run: npx turbo run typecheck
+
   cut:
     name: Cut streamlib's version
-    needs: plan
+    needs: [plan, check-the-app-types]
     if: needs.plan.outputs.releases == 'true'
     uses: tatolab/streamlib/.github/workflows/cut-the-release.yml@main
     with:
