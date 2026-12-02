@@ -1,10 +1,11 @@
 name: Nightly
 
 # Once a day, points nightly at the version dev serves, so an app following nightly takes at most
-# one update a day. Nothing is rebuilt; a day dev did not move moves nothing.
+# one update a day. Nothing is rebuilt; a day dev did not move moves nothing. The minute is off the
+# hour because GitHub drops scheduled runs when the start of the hour is busy.
 on:
   schedule:
-    - cron: "0 8 * * *"
+    - cron: "17 8 * * *"
   workflow_dispatch:
 
 concurrency:
