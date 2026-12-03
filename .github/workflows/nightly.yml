@@ -8,8 +8,11 @@ on:
     - cron: "17 8 * * *"
   workflow_dispatch:
 
+# Its own group, not ship.yml's `release`: GitHub keeps one pending run per group and cancels it
+# when another queues, so in `release` a ship dispatched while a ship runs would cancel this run.
+# It writes only nightly's pointers, and records its version in release.json over a rebase.
 concurrency:
-  group: release
+  group: nightly
   cancel-in-progress: false
 
 permissions:

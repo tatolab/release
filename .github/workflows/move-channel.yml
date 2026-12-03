@@ -15,7 +15,7 @@ name: Move a channel
 #
 # and release.json records the version each channel serves. ship.yml calls this after a release;
 # promote.yml and nightly.yml call it to move a channel to a pair an earlier release built. The
-# callers hold the `release` concurrency group, so this workflow names none.
+# callers hold the concurrency group, `release` or nightly.yml's own, so this workflow names none.
 on:
   workflow_call:
     inputs:
