@@ -1,8 +1,8 @@
 {
   "last_release": {
-    "version": "0.72.47",
-    "app_commit": "167d040c8106e5ccdaf916d7dd6b0e18b1d1e6f4",
-    "streamlib_commit": "cb17ab4df4c4505376255e8aed6d898cc4271311",
+    "version": "0.72.48",
+    "app_commit": "986d0a0239030b29cda28292d6b40deef0514a5f",
+    "streamlib_commit": "2e128836f345f0b020265f2b141fdc7d418ff366",
     "streamlib_main_commit": "cffed7959c1457ec2ccccd26e62f76899793c1ba"
   },
   "channels": {
