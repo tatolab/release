@@ -1,0 +1,49 @@
+name: Stable
+
+# Every Friday morning, points stable at the version dev serves, so an app following stable takes
+# at most one update a week. Nothing is rebuilt; a week dev did not move moves nothing. The minute
+# is off the hour because GitHub drops scheduled runs when the start of the hour is busy.
+on:
+  schedule:
+    - cron: "7 9 * * 5"
+      timezone: "America/New_York"
+  workflow_dispatch:
+
+# Its own group, not ship.yml's `release`, for the reason nightly.yml gives: a ship queued while a
+# ship runs would cancel this run's pending place in `release`. It writes only stable's pointers
+# and the cask, and records its version in release.json over a rebase.
+concurrency:
+  group: stable
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Read what dev and stable serve
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      dev_version: ${{ steps.dev.outputs.version }}
+      stable_version: ${{ steps.stable.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: dev
+        run: python3 scripts/plan_the_ship.py channel-version dev
+
+      - id: stable
+        run: python3 scripts/plan_the_ship.py channel-version stable
+
+  move-stable:
+    name: Move stable
+    needs: plan
+    if: needs.plan.outputs.dev_version != needs.plan.outputs.stable_version
+    uses: ./.github/workflows/move-channel.yml
+    with:
+      channels: stable
+      version: ${{ needs.plan.outputs.dev_version }}
+    secrets: inherit
