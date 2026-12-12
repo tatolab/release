@@ -6,7 +6,7 @@
     "streamlib_main_commit": "9d07bb0441d97973c544bf707dd74c98a108c692"
   },
   "channels": {
-    "dev": "0.72.147",
+    "dev": "0.72.148",
     "nightly": "0.72.140",
     "stable": "0.72.136"
   }
