@@ -14,8 +14,8 @@ name: Move a channel
 #                  Casks/tato-studio.rb      in tatolab/homebrew-tap
 #
 # and release.json records the version each channel serves. ship.yml calls this after a release;
-# promote.yml and nightly.yml call it to move a channel to a pair an earlier release built. The
-# callers hold the concurrency group, `release` or nightly.yml's own, so this workflow names none.
+# promote.yml, nightly.yml and stable.yml call it to move a channel to a pair an earlier release built. The
+# callers hold the concurrency group, `release` or nightly.yml's or stable.yml's own, so this workflow names none.
 on:
   workflow_call:
     inputs:
