@@ -122,7 +122,7 @@ jobs:
           mkdir -p "$runtime_unit/lib/tatolab"
           cp -R "$GITHUB_WORKSPACE/streamlib/sdk/tatolab-runtime-client" "$runtime_unit/lib/tatolab/runtime-client"
           echo "$STREAMLIB_MAIN_COMMIT" > "$runtime_unit/streamlib-commit"
-          apps/tato-app/scripts/place-tatolab-runtime-client.sh --from-runtime-unit "$runtime_unit"
+          node apps/tato-app/scripts/place_tatolab_runtime_client.mjs --from-runtime-unit "$runtime_unit"
 
       - name: The app type-checks
         working-directory: tatolab-app
