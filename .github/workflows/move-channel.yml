@@ -13,7 +13,8 @@ name: Move a channel
 #                  app/tato-studio-release.json
 #                  Casks/tato-studio.rb      in tatolab/homebrew-tap
 #
-# and release.json records the version each channel serves. ship.yml calls this after a release;
+# move-windows-channel.yml moves the same channels' Windows pointers, where the version has a Windows
+# runtime, and release.json records the version each channel serves. ship.yml calls this after a release;
 # promote.yml, nightly.yml and stable.yml call it to move a channel to a pair an earlier release built. The
 # callers hold the concurrency group, `release` or nightly.yml's or stable.yml's own, so this workflow names none.
 on:
@@ -192,3 +193,13 @@ jobs:
           git -c user.name="tatolab-release[bot]" -c user.email="tatolab-release[bot]@users.noreply.github.com" \
             commit -q -m "$CHANNELS: $VERSION"
           git push origin HEAD
+
+  # Last, so nothing about Windows keeps the other platforms' channels from moving.
+  move-windows:
+    name: Move Windows
+    needs: move
+    uses: ./.github/workflows/move-windows-channel.yml
+    with:
+      channels: ${{ inputs.channels }}
+      version: ${{ inputs.version }}
+    secrets: inherit

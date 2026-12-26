@@ -18,6 +18,8 @@ name: Ship
 #   move-the-channels      dev's pointers on get.tatolab.com and release.json's record of dev
 #                          (move-channel.yml); nightly.yml and promote.yml move the others, and
 #                          promote.yml the Homebrew cask with stable
+#   ask-for-the-windows-runtime
+#                          windows-runtime.yml's own run, which builds it and moves dev-windows
 #
 # So a user never gets a runtime ahead of the app that carries it, and an app-only merge ships over
 # a runtime of its own version. Runs are serialised: a merge that lands while one runs is released
@@ -320,3 +322,17 @@ jobs:
       channels: dev
       version: ${{ needs.cut.outputs.release_version }}
     secrets: inherit
+
+  # windows-runtime.yml builds the release's Windows runtime in a run of its own, which this one
+  # does not wait for.
+  ask-for-the-windows-runtime:
+    name: Ask for the Windows runtime
+    needs: [cut, ship, move-the-channels]
+    if: needs.ship.outputs.ships == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
+          VERSION: ${{ needs.cut.outputs.release_version }}
+        run: gh api "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-shipped -f "client_payload[version]=$VERSION"
