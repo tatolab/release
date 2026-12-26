@@ -1,0 +1,97 @@
+name: Move a Windows channel
+
+# Points one or more release channels at the Windows runtime of a published version:
+#
+#   dev, nightly   <channel>-windows              the version install.ps1 -Channel installs
+#   stable         latest-windows, install.ps1    the Windows installer and the version it installs
+#
+# A version whose Windows runtime is not published moves nothing, so a channel keeps the last
+# version Windows has. windows-runtime.yml calls this once it has published one, and
+# move-channel.yml after it moved the other platforms.
+on:
+  workflow_call:
+    inputs:
+      channels:
+        description: "The channels to move, separated by spaces: dev, nightly, stable"
+        type: string
+        required: true
+      version:
+        description: "The published version to point them at, X.Y.Z"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GET_TATOLAB_COM_BUCKET: get-tatolab-com
+  GET_TATOLAB_COM_URL: https://get.tatolab.com
+
+jobs:
+  move:
+    name: Point ${{ inputs.channels }} at the Windows runtime ${{ inputs.version }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      CHANNELS: ${{ inputs.channels }}
+    steps:
+      - id: windows
+        name: Whether the version has a Windows runtime
+        run: |
+          set -euo pipefail
+          archive_url="$GET_TATOLAB_COM_URL/releases/$VERSION/tatolab-runtime-$VERSION-x86_64-windows.tar.gz"
+          status="$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "$archive_url")"
+          case "$status" in
+            200) echo "is_published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves" ;;
+            *) echo "::error::$archive_url answered $status"; exit 1 ;;
+          esac
+
+      - name: Collect what the pointers name
+        if: steps.windows.outputs.is_published == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p pointers
+          printf '%s\n' "$VERSION" > pointers/version
+          if [[ " $CHANNELS " == *" stable "* ]]; then
+            curl -fsSL -o pointers/install.ps1 "https://raw.githubusercontent.com/tatolab/streamlib/v$VERSION/installer/install.ps1"
+          fi
+
+      # The checksum settings are the ones Cloudflare's R2 docs give for the AWS CLI, whose default
+      # checksums R2 does not accept.
+      - name: Move each channel's Windows pointers on get.tatolab.com
+        if: steps.windows.outputs.is_published == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          put_object() {
+            aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
+              --content-type "text/plain; charset=utf-8" --cache-control "public, max-age=300" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
+            printf '%s %s\n' "$1" "$2" >> pointers/written
+          }
+          for channel in $CHANNELS; do
+            case "$channel" in
+              stable)
+                put_object pointers/install.ps1 install.ps1
+                put_object pointers/version latest-windows
+                ;;
+              dev | nightly) put_object pointers/version "$channel-windows" ;;
+              *) echo "::error::no channel named $channel: the channels are dev, nightly, stable"; exit 1 ;;
+            esac
+          done
+
+      - name: get.tatolab.com serves the new pointers
+        if: steps.windows.outputs.is_published == 'true'
+        run: |
+          set -euo pipefail
+          while read -r written key; do
+            curl -fsSL -H "Cache-Control: no-cache" "$GET_TATOLAB_COM_URL/$key?move=$GITHUB_RUN_ID" | cmp - "$written" \
+              || { echo "::error::get.tatolab.com/$key is not the one this run wrote"; exit 1; }
+          done < pointers/written

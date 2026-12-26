@@ -1,0 +1,59 @@
+name: Windows Runtime
+
+# The Windows runtime of a release: ship.yml asks for it once the release is out, and this run
+# builds it from the release's tag, serves it under releases/<version>/ on get.tatolab.com and
+# points dev-windows at it. A run of its own, so a Windows build that is slow or fails never holds
+# up a release or the one after it. A failed one is run again from the Actions tab, by version.
+on:
+  repository_dispatch:
+    types: [release-shipped]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published release to build the Windows runtime of, X.Y.Z"
+        type: string
+        required: true
+
+# A release that lands while one builds waits, and only the newest one waiting is built.
+concurrency:
+  group: windows-runtime
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-the-windows-runtime:
+    name: Publish the Windows runtime
+    uses: tatolab/streamlib/.github/workflows/publish-the-windows-runtime.yml@main
+    with:
+      tag_name: v${{ inputs.version || github.event.client_payload.version }}
+      dry_run: false
+    secrets: inherit
+
+  # Run again by hand for an older release, it leaves dev-windows alone.
+  read-dev:
+    name: Read what dev serves
+    needs: publish-the-windows-runtime
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.dev.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - id: dev
+        run: python3 scripts/plan_the_ship.py channel-version dev
+
+  move-the-windows-channel:
+    name: Move dev-windows
+    needs: read-dev
+    if: needs.read-dev.outputs.version == (inputs.version || github.event.client_payload.version)
+    uses: ./.github/workflows/move-windows-channel.yml
+    with:
+      channels: dev
+      version: ${{ needs.read-dev.outputs.version }}
+    secrets: inherit
