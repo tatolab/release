@@ -1,16 +1,25 @@
-name: Windows Runtime
+name: Windows Release
 
-# The Windows runtime of a release: ship.yml asks for it once the release is out, and this run
-# builds it from the release's tag, serves it under releases/<version>/ on get.tatolab.com and
-# points dev-windows at it. A run of its own, so a Windows build that is slow or fails never holds
-# up a release or the one after it. A failed one is run again from the Actions tab, by version.
+# The Windows half of a release: ship.yml asks for it once the release is out, and this run
+#
+#   publish-the-windows-runtime   builds the Windows runtime from the release's tag and serves it
+#                                 under releases/<version>/ on get.tatolab.com
+#   move-the-windows-channel      points dev-windows at it
+#   build-the-windows-app         builds Tato Studio's installer around it, from the commit the
+#                                 release's app was built from
+#   publish-the-windows-app       serves the installer under app/releases/<version>/ and adds it to
+#                                 the app's GitHub release
+#
+# A run of its own, so a Windows build that is slow or fails never holds up a release or the one
+# after it. A failed one is run again from the Actions tab, by version. The installer is unsigned, so
+# Windows warns whoever opens it and the app installs no update by itself: no update feed names it.
 on:
   repository_dispatch:
     types: [release-shipped]
   workflow_dispatch:
     inputs:
       version:
-        description: "The published release to build the Windows runtime of, X.Y.Z"
+        description: "The published release to build for Windows, X.Y.Z"
         type: string
         required: true
 
@@ -21,6 +30,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  GET_TATOLAB_COM_BUCKET: get-tatolab-com
+  GET_TATOLAB_COM_URL: https://get.tatolab.com
 
 jobs:
   publish-the-windows-runtime:
@@ -56,4 +69,107 @@ jobs:
     with:
       channels: dev
       version: ${{ needs.read-dev.outputs.version }}
+    secrets: inherit
+
+  read-the-pair:
+    name: Read the commit the app was built from
+    needs: publish-the-windows-runtime
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      app_commit: ${{ steps.pair.outputs.app_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - id: pair
+        env:
+          GITHUB_TOKEN: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
+          VERSION: ${{ inputs.version || github.event.client_payload.version }}
+        run: python3 scripts/plan_the_ship.py pair "$VERSION"
+
+  build-the-windows-app:
+    name: Build Tato Studio for Windows
+    needs: read-the-pair
+    uses: tatolab/tatolab-app/.github/workflows/build-windows-app.yml@main
+    with:
+      app_commit: ${{ needs.read-the-pair.outputs.app_commit }}
+      version: ${{ inputs.version || github.event.client_payload.version }}
+
+  publish-the-windows-app:
+    name: Publish Tato Studio for Windows
+    needs: build-the-windows-app
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      stable_version: ${{ steps.stable.outputs.version }}
+    env:
+      VERSION: ${{ inputs.version || github.event.client_payload.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tato-studio-windows
+          path: release-files
+
+      # The settings are the ones ship.yml gives for uploading the app's other files.
+      - name: Serve the installer from get.tatolab.com
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_GET_TATOLAB_COM_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          installer="Tato-Studio-$VERSION-x64-setup.exe"
+          key="app/releases/$VERSION/$installer"
+          # Served as immutable, so one that is out already is never replaced.
+          status="$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "$GET_TATOLAB_COM_URL/$key?run=$GITHUB_RUN_ID")"
+          case "$status" in
+            200)
+              echo "::notice::$installer is out already and is kept"
+              curl -fsSL --retry 3 -o "release-files/$installer" "$GET_TATOLAB_COM_URL/$key"
+              exit 0
+              ;;
+            404) ;;
+            *) echo "::error::$GET_TATOLAB_COM_URL/$key answered $status"; exit 1 ;;
+          esac
+          aws configure set default.s3.preferred_transfer_client classic
+          for attempt in 1 2 3; do
+            aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
+              --content-type application/vnd.microsoft.portable-executable --cache-control "public, max-age=31536000, immutable" \
+              "release-files/$installer" "s3://$GET_TATOLAB_COM_BUCKET/$key" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::upload of $installer failed (attempt $attempt), sending it again"
+            sleep $((attempt * 15))
+          done
+          curl -fsSL "$GET_TATOLAB_COM_URL/$key" | cmp - "release-files/$installer" \
+            || { echo "::error::get.tatolab.com serves a $installer that is not the one built"; exit 1; }
+
+      - name: Add the installer to the app's GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.TATOLAB_RELEASE_TOKEN }}
+          GH_REPO: tatolab/tatolab-app
+        run: gh release upload "v$VERSION" "release-files/Tato-Studio-$VERSION-x64-setup.exe" --clobber
+
+      - id: stable
+        run: python3 scripts/plan_the_ship.py channel-version stable
+
+  # stable can move to a version before that version's installer is out, and then offers no installer of it.
+  offer-the-installer-on-stable:
+    name: Offer the installer on stable
+    needs: publish-the-windows-app
+    if: needs.publish-the-windows-app.outputs.stable_version == (inputs.version || github.event.client_payload.version)
+    uses: ./.github/workflows/move-windows-channel.yml
+    with:
+      channels: stable
+      version: ${{ needs.publish-the-windows-app.outputs.stable_version }}
     secrets: inherit
