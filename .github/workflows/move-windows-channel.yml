@@ -3,11 +3,14 @@ name: Move a Windows channel
 # Points one or more release channels at the Windows runtime of a published version:
 #
 #   dev, nightly   <channel>-windows              the version install.ps1 -Channel installs
-#   stable         latest-windows, install.ps1    the Windows installer and the version it installs
+#   stable         latest-windows, install.ps1    the runtime's installer and the version it installs
+#                  app/tato-studio-windows-release.json
+#                                                 the Tato Studio version tatolab.com offers for Windows
 #
-# A version whose Windows runtime is not published moves nothing, so a channel keeps the last
-# version Windows has. windows-runtime.yml calls this once it has published one, and
-# move-channel.yml after it moved the other platforms.
+# A version whose Windows runtime is not published moves nothing, and one whose Tato Studio installer
+# is not leaves that pointer alone, so a channel keeps the last version Windows has.
+# windows-runtime.yml calls this once it has published one, and move-channel.yml after it moved the
+# other platforms.
 on:
   workflow_call:
     inputs:
@@ -37,16 +40,24 @@ jobs:
       CHANNELS: ${{ inputs.channels }}
     steps:
       - id: windows
-        name: Whether the version has a Windows runtime
+        name: What the version has for Windows
         run: |
           set -euo pipefail
-          archive_url="$GET_TATOLAB_COM_URL/releases/$VERSION/tatolab-runtime-$VERSION-x86_64-windows.tar.gz"
-          status="$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "$archive_url")"
-          case "$status" in
-            200) echo "is_published=true" >> "$GITHUB_OUTPUT" ;;
-            404) echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves" ;;
-            *) echo "::error::$archive_url answered $status"; exit 1 ;;
-          esac
+          is_published() {
+            local status
+            status="$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "$GET_TATOLAB_COM_URL/$1?move=$GITHUB_RUN_ID")"
+            case "$status" in
+              200) echo true ;;
+              404) echo false ;;
+              *) echo "::error::$GET_TATOLAB_COM_URL/$1 answered $status" >&2; return 1 ;;
+            esac
+          }
+          runtime="$(is_published "releases/$VERSION/tatolab-runtime-$VERSION-x86_64-windows.tar.gz")"
+          installer=false
+          [[ " $CHANNELS " != *" stable "* ]] || installer="$(is_published "app/releases/$VERSION/Tato-Studio-$VERSION-x64-setup.exe")"
+          [ "$runtime" = true ] || echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves"
+          [[ " $CHANNELS " != *" stable "* ]] || [ "$installer" = true ] || echo "::notice::$VERSION has no Tato Studio installer for Windows; stable keeps the one it offers"
+          printf 'is_published=%s\ninstaller_is_published=%s\n' "$runtime" "$installer" >> "$GITHUB_OUTPUT"
 
       - name: Collect what the pointers name
         if: steps.windows.outputs.is_published == 'true'
@@ -69,11 +80,12 @@ jobs:
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          INSTALLER_IS_PUBLISHED: ${{ steps.windows.outputs.installer_is_published }}
         run: |
           set -euo pipefail
           put_object() {
             aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
-              --content-type "text/plain; charset=utf-8" --cache-control "public, max-age=300" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
+              --content-type "${3:-text/plain; charset=utf-8}" --cache-control "${4:-public, max-age=300}" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
             printf '%s %s\n' "$1" "$2" >> pointers/written
           }
           for channel in $CHANNELS; do
@@ -81,6 +93,10 @@ jobs:
               stable)
                 put_object pointers/install.ps1 install.ps1
                 put_object pointers/version latest-windows
+                if [ "$INSTALLER_IS_PUBLISHED" = true ]; then
+                  printf '{"app_version":"%s"}\n' "$VERSION" > pointers/tato-studio-windows-release.json
+                  put_object pointers/tato-studio-windows-release.json app/tato-studio-windows-release.json application/json no-cache
+                fi
                 ;;
               dev | nightly) put_object pointers/version "$channel-windows" ;;
               *) echo "::error::no channel named $channel: the channels are dev, nightly, stable"; exit 1 ;;

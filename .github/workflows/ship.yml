@@ -19,7 +19,8 @@ name: Ship
 #                          (move-channel.yml); nightly.yml and promote.yml move the others, and
 #                          promote.yml the Homebrew cask with stable
 #   ask-for-the-windows-runtime
-#                          windows-runtime.yml's own run, which builds it and moves dev-windows
+#                          windows-runtime.yml's own run, which builds it and the Windows app and moves
+#                          dev-windows
 #
 # So a user never gets a runtime ahead of the app that carries it, and an app-only merge ships over
 # a runtime of its own version. Runs are serialised: a merge that lands while one runs is released
