@@ -53,9 +53,10 @@ jobs:
             esac
           }
           runtime="$(is_published "releases/$VERSION/tatolab-runtime-$VERSION-x86_64-windows.tar.gz")"
-          installer="$(is_published "app/releases/$VERSION/Tato-Studio-$VERSION-x64-setup.exe")"
+          installer=false
+          [[ " $CHANNELS " != *" stable "* ]] || installer="$(is_published "app/releases/$VERSION/Tato-Studio-$VERSION-x64-setup.exe")"
           [ "$runtime" = true ] || echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves"
-          [ "$installer" = true ] || echo "::notice::$VERSION has no Tato Studio installer for Windows"
+          [[ " $CHANNELS " != *" stable "* ]] || [ "$installer" = true ] || echo "::notice::$VERSION has no Tato Studio installer for Windows; stable keeps the one it offers"
           printf 'is_published=%s\ninstaller_is_published=%s\n' "$runtime" "$installer" >> "$GITHUB_OUTPUT"
 
       - name: Collect what the pointers name

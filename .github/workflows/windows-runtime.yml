@@ -103,16 +103,9 @@ jobs:
     needs: build-the-windows-app
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    outputs:
-      stable_version: ${{ steps.stable.outputs.version }}
     env:
       VERSION: ${{ inputs.version || github.event.client_payload.version }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-          persist-credentials: false
-
       - uses: actions/download-artifact@v8
         with:
           name: tato-studio-windows
@@ -160,16 +153,30 @@ jobs:
           GH_REPO: tatolab/tatolab-app
         run: gh release upload "v$VERSION" "release-files/Tato-Studio-$VERSION-x64-setup.exe" --clobber
 
+  # stable can move to a version before that version's installer is out, and then offers no installer
+  # of it. Read once the installer is out, so a move while it uploaded is seen.
+  read-stable:
+    name: Read what stable serves
+    needs: publish-the-windows-app
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.stable.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
       - id: stable
         run: python3 scripts/plan_the_ship.py channel-version stable
 
-  # stable can move to a version before that version's installer is out, and then offers no installer of it.
   offer-the-installer-on-stable:
     name: Offer the installer on stable
-    needs: publish-the-windows-app
-    if: needs.publish-the-windows-app.outputs.stable_version == (inputs.version || github.event.client_payload.version)
+    needs: read-stable
+    if: needs.read-stable.outputs.version == (inputs.version || github.event.client_payload.version)
     uses: ./.github/workflows/move-windows-channel.yml
     with:
       channels: stable
-      version: ${{ needs.publish-the-windows-app.outputs.stable_version }}
+      version: ${{ needs.read-stable.outputs.version }}
     secrets: inherit
