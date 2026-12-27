@@ -153,15 +153,16 @@ jobs:
           GH_REPO: tatolab/tatolab-app
         run: gh release upload "v$VERSION" "release-files/Tato-Studio-$VERSION-x64-setup.exe" --clobber
 
-  # stable can move to a version before that version's installer is out, and then offers no installer
-  # of it. Read once the installer is out, so a move while it uploaded is seen.
+  # stable can move to a version before its Windows runtime or installer is out, and then serves an
+  # older one or offers no installer of it. Read once the installer is out, so a move while it uploaded
+  # is seen.
   read-stable:
     name: Read what stable serves
     needs: publish-the-windows-app
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.stable.outputs.version }}
+      serves_this_version: ${{ steps.windows.outputs.serves_this_version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -171,12 +172,29 @@ jobs:
       - id: stable
         run: python3 scripts/plan_the_ship.py channel-version stable
 
+      - id: windows
+        env:
+          VERSION: ${{ inputs.version || github.event.client_payload.version }}
+          STABLE_VERSION: ${{ steps.stable.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Answers 404 until stable first moves to a version with a Windows runtime.
+          windows_version="$(curl -sSL -w '\n%{http_code}' "$GET_TATOLAB_COM_URL/latest-windows?run=$GITHUB_RUN_ID")"
+          case "${windows_version##*$'\n'}" in
+            200) windows_version="${windows_version%%$'\n'*}" ;;
+            404) windows_version="" ;;
+            *) echo "::error::latest-windows answered ${windows_version##*$'\n'}"; exit 1 ;;
+          esac
+          serves=false
+          if [ "$VERSION" = "$STABLE_VERSION" ] || [ "$VERSION" = "$windows_version" ]; then serves=true; fi
+          echo "serves_this_version=$serves" | tee -a "$GITHUB_OUTPUT"
+
   offer-the-installer-on-stable:
     name: Offer the installer on stable
     needs: read-stable
-    if: needs.read-stable.outputs.version == (inputs.version || github.event.client_payload.version)
+    if: needs.read-stable.outputs.serves_this_version == 'true'
     uses: ./.github/workflows/move-windows-channel.yml
     with:
       channels: stable
-      version: ${{ needs.read-stable.outputs.version }}
+      version: ${{ inputs.version || github.event.client_payload.version }}
     secrets: inherit
