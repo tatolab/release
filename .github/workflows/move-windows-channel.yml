@@ -7,8 +7,9 @@ name: Move a Windows channel
 #                  app/tato-studio-windows-release.json
 #                                                 the Tato Studio version tatolab.com offers for Windows
 #
-# A version whose Windows runtime is not published moves nothing, and one whose Tato Studio installer
-# is not leaves that pointer alone, so a channel keeps the last version Windows has.
+# Not every version is built for Windows. Where this one is not, stable takes the newest one that is
+# and is no newer than it, which dev-windows names; dev and nightly keep the one they serve. A version
+# whose Tato Studio installer is not published leaves that pointer alone.
 # windows-runtime.yml calls this once it has published one, and move-channel.yml after it moved the
 # other platforms.
 on:
@@ -52,15 +53,27 @@ jobs:
               *) echo "::error::$GET_TATOLAB_COM_URL/$1 answered $status" >&2; return 1 ;;
             esac
           }
+          windows_version="$VERSION"
           runtime="$(is_published "releases/$VERSION/tatolab-runtime-$VERSION-x86_64-windows.tar.gz")"
+          if [ "$runtime" = false ] && [ "$CHANNELS" = stable ]; then
+            newest_for_windows="$(curl -fsSL -H "Cache-Control: no-cache" "$GET_TATOLAB_COM_URL/dev-windows?move=$GITHUB_RUN_ID")"
+            [[ "$newest_for_windows" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::dev-windows names no version: $newest_for_windows"; exit 1; }
+            if [ "$(printf '%s\n' "$newest_for_windows" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
+              echo "::notice::$VERSION has no Windows runtime; stable takes $newest_for_windows"
+              windows_version="$newest_for_windows"
+              runtime=true
+            fi
+          fi
           installer=false
-          [[ " $CHANNELS " != *" stable "* ]] || installer="$(is_published "app/releases/$VERSION/Tato-Studio-$VERSION-x64-setup.exe")"
+          [[ " $CHANNELS " != *" stable "* ]] || installer="$(is_published "app/releases/$windows_version/Tato-Studio-$windows_version-x64-setup.exe")"
           [ "$runtime" = true ] || echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves"
-          [[ " $CHANNELS " != *" stable "* ]] || [ "$installer" = true ] || echo "::notice::$VERSION has no Tato Studio installer for Windows; stable keeps the one it offers"
-          printf 'is_published=%s\ninstaller_is_published=%s\n' "$runtime" "$installer" >> "$GITHUB_OUTPUT"
+          [[ " $CHANNELS " != *" stable "* ]] || [ "$installer" = true ] || echo "::notice::$windows_version has no Tato Studio installer for Windows; stable keeps the one it offers"
+          printf 'version=%s\nis_published=%s\ninstaller_is_published=%s\n' "$windows_version" "$runtime" "$installer" >> "$GITHUB_OUTPUT"
 
       - name: Collect what the pointers name
         if: steps.windows.outputs.is_published == 'true'
+        env:
+          VERSION: ${{ steps.windows.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p pointers
@@ -80,6 +93,7 @@ jobs:
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.windows.outputs.version }}
           INSTALLER_IS_PUBLISHED: ${{ steps.windows.outputs.installer_is_published }}
         run: |
           set -euo pipefail
