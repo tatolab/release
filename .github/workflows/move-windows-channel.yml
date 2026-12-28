@@ -3,13 +3,15 @@ name: Move a Windows channel
 # Points one or more release channels at the Windows runtime of a published version:
 #
 #   dev, nightly   <channel>-windows              the version install.ps1 -Channel installs
+#                  app/<channel>.yml              the update feed of a Tato Studio following the channel
 #   stable         latest-windows, install.ps1    the runtime's installer and the version it installs
+#                  app/latest.yml                 the update feed of a Tato Studio following stable
 #                  app/tato-studio-windows-release.json
 #                                                 the Tato Studio version tatolab.com offers for Windows
 #
 # Not every version is built for Windows. Where this one is not, stable takes the newest one that is
 # and is no newer than it, which dev-windows names; dev and nightly keep the one they serve. A version
-# whose Tato Studio installer is not published leaves that pointer alone.
+# whose Tato Studio installer is not published leaves the pointers of the app alone.
 # windows-runtime.yml calls this once it has published one, and move-channel.yml after it moved the
 # other platforms.
 on:
@@ -64,19 +66,24 @@ jobs:
               runtime=true
             fi
           fi
-          installer=false
-          [[ " $CHANNELS " != *" stable "* ]] || installer="$(is_published "app/releases/$windows_version/Tato-Studio-$windows_version-x64-setup.exe")"
+          # Uploaded after the installer it names.
+          installer="$(is_published "app/releases/$windows_version/latest.yml")"
           [ "$runtime" = true ] || echo "::notice::$VERSION has no Windows runtime; $CHANNELS keeps the one it serves"
-          [[ " $CHANNELS " != *" stable "* ]] || [ "$installer" = true ] || echo "::notice::$windows_version has no Tato Studio installer for Windows; stable keeps the one it offers"
+          [ "$installer" = true ] || echo "::notice::$windows_version has no Tato Studio installer for Windows; $CHANNELS keeps the one it offers"
           printf 'version=%s\nis_published=%s\ninstaller_is_published=%s\n' "$windows_version" "$runtime" "$installer" >> "$GITHUB_OUTPUT"
 
       - name: Collect what the pointers name
         if: steps.windows.outputs.is_published == 'true'
         env:
           VERSION: ${{ steps.windows.outputs.version }}
+          INSTALLER_IS_PUBLISHED: ${{ steps.windows.outputs.installer_is_published }}
         run: |
           set -euo pipefail
           mkdir -p pointers
+          if [ "$INSTALLER_IS_PUBLISHED" = true ]; then
+            curl -fsSL -o pointers/windows.yml "$GET_TATOLAB_COM_URL/app/releases/$VERSION/latest.yml"
+            grep -qx "version: $VERSION" pointers/windows.yml || { echo "::error::$VERSION's update feed names another version"; exit 1; }
+          fi
           printf '%s\n' "$VERSION" > pointers/version
           if [[ " $CHANNELS " == *" stable "* ]]; then
             curl -fsSL -o pointers/install.ps1 "https://raw.githubusercontent.com/tatolab/streamlib/v$VERSION/installer/install.ps1"
@@ -102,9 +109,12 @@ jobs:
               --content-type "${3:-text/plain; charset=utf-8}" --cache-control "${4:-public, max-age=300}" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
             printf '%s %s\n' "$1" "$2" >> pointers/written
           }
+          # A feed moves before its runtime version, so a fresh install never gets a runtime newer than
+          # the app the feed offers.
           for channel in $CHANNELS; do
             case "$channel" in
               stable)
+                [ "$INSTALLER_IS_PUBLISHED" != true ] || put_object pointers/windows.yml app/latest.yml "text/yaml; charset=utf-8" no-cache
                 put_object pointers/install.ps1 install.ps1
                 put_object pointers/version latest-windows
                 if [ "$INSTALLER_IS_PUBLISHED" = true ]; then
@@ -112,7 +122,10 @@ jobs:
                   put_object pointers/tato-studio-windows-release.json app/tato-studio-windows-release.json application/json no-cache
                 fi
                 ;;
-              dev | nightly) put_object pointers/version "$channel-windows" ;;
+              dev | nightly)
+                [ "$INSTALLER_IS_PUBLISHED" != true ] || put_object pointers/windows.yml "app/$channel.yml" "text/yaml; charset=utf-8" no-cache
+                put_object pointers/version "$channel-windows"
+                ;;
               *) echo "::error::no channel named $channel: the channels are dev, nightly, stable"; exit 1 ;;
             esac
           done

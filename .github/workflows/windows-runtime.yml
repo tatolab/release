@@ -7,12 +7,14 @@ name: Windows Release
 #   move-the-windows-channel      points dev-windows at it
 #   build-the-windows-app         builds Tato Studio's installer around it, from the commit the
 #                                 release's app was built from
-#   publish-the-windows-app       serves the installer under app/releases/<version>/ and adds it to
-#                                 the app's GitHub release
+#   publish-the-windows-app       serves the installer and its update feed under
+#                                 app/releases/<version>/ and adds the installer to the app's GitHub
+#                                 release
+#   offer-the-installer           has each channel that serves this version offer it
 #
 # A run of its own, so a Windows build that is slow or fails never holds up a release or the one
 # after it. A failed one is run again from the Actions tab, by version. The installer is unsigned, so
-# Windows warns whoever opens it and the app installs no update by itself: no update feed names it.
+# Windows warns whoever opens it.
 on:
   repository_dispatch:
     types: [release-shipped]
@@ -130,22 +132,33 @@ jobs:
             200)
               echo "::notice::$installer is out already and is kept"
               curl -fsSL --retry 3 -o "release-files/$installer" "$GET_TATOLAB_COM_URL/$key"
-              exit 0
               ;;
-            404) ;;
+            404)
+              aws configure set default.s3.preferred_transfer_client classic
+              for attempt in 1 2 3; do
+                aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
+                  --content-type application/vnd.microsoft.portable-executable --cache-control "public, max-age=31536000, immutable" \
+                  "release-files/$installer" "s3://$GET_TATOLAB_COM_BUCKET/$key" && break
+                [ "$attempt" -lt 3 ] || exit 1
+                echo "::warning::upload of $installer failed (attempt $attempt), sending it again"
+                sleep $((attempt * 15))
+              done
+              curl -fsSL "$GET_TATOLAB_COM_URL/$key" | cmp - "release-files/$installer" \
+                || { echo "::error::get.tatolab.com serves a $installer that is not the one built"; exit 1; }
+              ;;
             *) echo "::error::$GET_TATOLAB_COM_URL/$key answered $status"; exit 1 ;;
           esac
-          aws configure set default.s3.preferred_transfer_client classic
-          for attempt in 1 2 3; do
-            aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
-              --content-type application/vnd.microsoft.portable-executable --cache-control "public, max-age=31536000, immutable" \
-              "release-files/$installer" "s3://$GET_TATOLAB_COM_BUCKET/$key" && break
-            [ "$attempt" -lt 3 ] || exit 1
-            echo "::warning::upload of $installer failed (attempt $attempt), sending it again"
-            sleep $((attempt * 15))
-          done
-          curl -fsSL "$GET_TATOLAB_COM_URL/$key" | cmp - "release-files/$installer" \
-            || { echo "::error::get.tatolab.com serves a $installer that is not the one built"; exit 1; }
+          # The app refuses an update whose bytes are not the ones the feed names, so the feed is
+          # written for the installer that is served.
+          feed_key="app/releases/$VERSION/latest.yml"
+          served_sha512="$(openssl dgst -sha512 -binary "release-files/$installer" | base64 -w0)"
+          served_size="$(stat -c %s "release-files/$installer")"
+          printf '%s\n' "version: $VERSION" "files:" "  - url: releases/$VERSION/$installer" "    sha512: $served_sha512" "    size: $served_size" \
+            "path: releases/$VERSION/$installer" "sha512: $served_sha512" "releaseDate: '$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'" > release-files/served.yml
+          aws s3 cp --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --only-show-errors \
+            --content-type "text/yaml; charset=utf-8" --cache-control no-cache release-files/served.yml "s3://$GET_TATOLAB_COM_BUCKET/$feed_key"
+          curl -fsSL "$GET_TATOLAB_COM_URL/$feed_key?run=$GITHUB_RUN_ID" | cmp - release-files/served.yml \
+            || { echo "::error::get.tatolab.com/$feed_key is not the one this run wrote"; exit 1; }
 
       - name: Add the installer to the app's GitHub release
         env:
@@ -153,48 +166,44 @@ jobs:
           GH_REPO: tatolab/tatolab-app
         run: gh release upload "v$VERSION" "release-files/Tato-Studio-$VERSION-x64-setup.exe" --clobber
 
-  # stable can move to a version before its Windows runtime or installer is out, and then serves an
-  # older one or offers no installer of it. Read once the installer is out, so a move while it uploaded
-  # is seen.
-  read-stable:
-    name: Read what stable serves
+  # A channel can move to a version before its installer is out, and then offers an older one. Read
+  # once the installer is out, so a move while it uploaded is seen.
+  read-the-channels:
+    name: Read which channels serve this version
     needs: publish-the-windows-app
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
-      serves_this_version: ${{ steps.windows.outputs.serves_this_version }}
+      channels: ${{ steps.windows.outputs.channels }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-          persist-credentials: false
-
-      - id: stable
-        run: python3 scripts/plan_the_ship.py channel-version stable
-
       - id: windows
         env:
           VERSION: ${{ inputs.version || github.event.client_payload.version }}
-          STABLE_VERSION: ${{ steps.stable.outputs.version }}
         run: |
           set -euo pipefail
-          # Answers 404 until stable first moves to a version with a Windows runtime.
-          windows_version="$(curl -sSL -w '\n%{http_code}' "$GET_TATOLAB_COM_URL/latest-windows?run=$GITHUB_RUN_ID")"
-          case "${windows_version##*$'\n'}" in
-            200) windows_version="${windows_version%%$'\n'*}" ;;
-            404) windows_version="" ;;
-            *) echo "::error::latest-windows answered ${windows_version##*$'\n'}"; exit 1 ;;
-          esac
-          serves=false
-          if [ "$VERSION" = "$STABLE_VERSION" ] || [ "$VERSION" = "$windows_version" ]; then serves=true; fi
-          echo "serves_this_version=$serves" | tee -a "$GITHUB_OUTPUT"
+          serves_this_version() {
+            local answer
+            # Answers 404 until the channel first moves to a version with a Windows runtime.
+            answer="$(curl -sSL -w '\n%{http_code}' "$GET_TATOLAB_COM_URL/$1?run=$GITHUB_RUN_ID")"
+            case "${answer##*$'\n'}" in
+              200) [ "${answer%%$'\n'*}" = "$VERSION" ] ;;
+              404) return 1 ;;
+              *) echo "::error::$1 answered ${answer##*$'\n'}" >&2; exit 1 ;;
+            esac
+          }
+          channels=()
+          # The channel's own version, or the one its Windows pointer names.
+          if serves_this_version dev || serves_this_version dev-windows; then channels+=(dev); fi
+          if serves_this_version nightly || serves_this_version nightly-windows; then channels+=(nightly); fi
+          if serves_this_version latest || serves_this_version latest-windows; then channels+=(stable); fi
+          echo "channels=${channels[*]-}" | tee -a "$GITHUB_OUTPUT"
 
-  offer-the-installer-on-stable:
-    name: Offer the installer on stable
-    needs: read-stable
-    if: needs.read-stable.outputs.serves_this_version == 'true'
+  offer-the-installer:
+    name: Offer the installer on the channels that serve it
+    needs: read-the-channels
+    if: needs.read-the-channels.outputs.channels != ''
     uses: ./.github/workflows/move-windows-channel.yml
     with:
-      channels: stable
+      channels: ${{ needs.read-the-channels.outputs.channels }}
       version: ${{ inputs.version || github.event.client_payload.version }}
     secrets: inherit
