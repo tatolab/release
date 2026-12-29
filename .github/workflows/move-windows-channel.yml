@@ -109,8 +109,8 @@ jobs:
               --content-type "${3:-text/plain; charset=utf-8}" --cache-control "${4:-public, max-age=300}" "$1" "s3://$GET_TATOLAB_COM_BUCKET/$2"
             printf '%s %s\n' "$1" "$2" >> pointers/written
           }
-          # A feed moves before its runtime version, so a fresh install never gets a runtime newer than
-          # the app the feed offers.
+          # Where the installer is out, the feed moves before the runtime version. Where it is not, the
+          # runtime moves alone, and the feed follows once the installer is published.
           for channel in $CHANNELS; do
             case "$channel" in
               stable)
