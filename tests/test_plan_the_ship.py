@@ -134,5 +134,14 @@ class UpdateManifests(unittest.TestCase):
         self.assertIsNone(plan_the_ship.update_manifest_version("files: []\n"))
 
 
+class TheStreamlibCommitReleased(unittest.TestCase):
+    def test_it_is_the_newest_that_passed(self):
+        self.assertEqual(plan_the_ship.newest_commit_of({"workflow_runs": [{"head_sha": "s2"}, {"head_sha": "s1"}]}), "s2")
+
+    def test_none_is_released_when_none_passed(self):
+        with self.assertRaisesRegex(plan_the_ship.ShipRefused, "no run"):
+            plan_the_ship.newest_commit_of({"workflow_runs": []})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Decides what ship.yml releases, whether a channel may move to a pair, and records both.
 
-`release` decides whether a run releases at all: it does when streamlib's or tatolab-app's main
-moved since the pair release.json records, or when the run was dispatched by hand, and only when
-streamlib's main contains the streamlib commit the app's runtime client is pinned to and serves
-that commit's control contract version, since the app's build refuses any other runtime.
+`release` decides whether a run releases at all. It takes streamlib at the newest commit
+of main whose run of streamlib's ci.yml passed, and tatolab-app at its main. It releases
+when either moved since the pair release.json records, or when the run was dispatched by hand, and
+only when that streamlib commit contains the one last released, so no release goes back, and the one
+the app's runtime client is pinned to, and serves that pinned commit's control contract version,
+since the app's build refuses any other runtime.
 
 `plan VERSION` decides whether the pointers may move: a version ships only as a pair, the Tatolab
 runtime and Tato Studio of the same X.Y.Z, both already on get.tatolab.com under their versioned
@@ -17,8 +19,9 @@ release.json records the pair the last release built (`last_release`), which `re
 both mains against, and the version each channel serves (`channels`): dev, nightly and stable.
 
 Usage:
-  plan_the_ship.py release [--by-hand]
-                                     writes whether to release, and the two main commits, as outputs
+  plan_the_ship.py release [--by-hand | STREAMLIB_COMMIT]
+                                     writes whether to release, and the two main commits, as outputs;
+                                     STREAMLIB_COMMIT is one whose run passed all but the job that says so
   plan_the_ship.py version-is-free VERSION APP_COMMIT
                                      refuses a version Tato Studio already shipped from another commit
   plan_the_ship.py plan VERSION      checks a just-built pair, refusing one older than the last release
@@ -45,6 +48,9 @@ from pathlib import Path
 
 GET_TATOLAB_COM_URL = "https://get.tatolab.com"
 STREAMLIB_REPOSITORY_URL = "https://github.com/tatolab/streamlib"
+STREAMLIB_PASSED_RUNS_API_URL = (
+    "https://api.github.com/repos/tatolab/streamlib/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1"
+)
 APP_REPOSITORY_URL = "https://github.com/tatolab/tatolab-app"
 APP_RELEASES_API_URL = "https://api.github.com/repos/tatolab/tatolab-app/releases/tags"
 STREAMLIB_RAW_FILES_URL = "https://raw.githubusercontent.com/tatolab/streamlib"
@@ -188,13 +194,23 @@ def read_text_over_http(url):
         return response.read().decode("utf-8")
 
 
-def app_release_assets_on_github(version):
+def read_the_github_api(url):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT}
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers)) as response:
+        return json.load(response)
+
+
+def newest_commit_of(passed_runs):
+    if not passed_runs["workflow_runs"]:
+        raise ShipRefused("no run of streamlib's ci.yml on main passed")
+    return passed_runs["workflow_runs"][0]["head_sha"]
+
+
+def app_release_assets_on_github(version):
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"{APP_RELEASES_API_URL}/v{version}", headers=headers)) as response:
-            return {asset["name"] for asset in json.load(response)["assets"]}
+        return {asset["name"] for asset in read_the_github_api(f"{APP_RELEASES_API_URL}/v{version}")["assets"]}
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return set()
@@ -223,10 +239,12 @@ def commit_of_tag(repository_url, tag):
     return commit
 
 
-def main_commit_of(repository_url):
+def commit_of_branch(repository_url, branch):
     listing = subprocess.run(
-        ["git", "ls-remote", repository_url, "refs/heads/main"], check=True, capture_output=True, text=True
+        ["git", "ls-remote", repository_url, f"refs/heads/{branch}"], check=True, capture_output=True, text=True
     ).stdout
+    if not listing:
+        raise ShipRefused(f"{repository_url} has no branch {branch}")
     return listing.split("\t")[0]
 
 
@@ -281,13 +299,18 @@ def pair(version):
     )
 
 
-def release(by_hand):
+def release(by_hand, streamlib_main_commit):
     release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
-    streamlib_main_commit = main_commit_of(STREAMLIB_REPOSITORY_URL)
-    app_main_commit = main_commit_of(APP_REPOSITORY_URL)
+    streamlib_main_commit = streamlib_main_commit or newest_commit_of(read_the_github_api(STREAMLIB_PASSED_RUNS_API_URL))
+    app_main_commit = commit_of_branch(APP_REPOSITORY_URL, "main")
     outputs = {"streamlib_main_commit": streamlib_main_commit, "app_commit": app_main_commit}
     if not by_hand and not main_moved(release_record, streamlib_main_commit, app_main_commit):
         print("::notice::neither streamlib's nor tatolab-app's main moved since the last release: nothing to release")
+        write_outputs({"releases": "false", **outputs})
+        return
+    last_released_commit = release_record["last_release"].get("streamlib_main_commit")
+    if last_released_commit and not streamlib_contains(last_released_commit, streamlib_main_commit):
+        print("::warning::the last release holds commits of streamlib's main that have not passed yet: nothing is released until they do")
         write_outputs({"releases": "false", **outputs})
         return
     pinned_commit = json.loads(read_text_over_http(f"{APP_RAW_FILES_URL}/{app_main_commit}/{RUNTIME_CLIENT_PIN_PATH}"))[
@@ -337,8 +360,9 @@ def channel_version(channel):
 
 def main(arguments):
     try:
-        if arguments[:1] == ["release"] and arguments[1:] in ([], ["--by-hand"]):
-            release(by_hand=arguments[1:] == ["--by-hand"])
+        if arguments[:1] == ["release"] and len(arguments) <= 2:
+            by_hand = arguments[1:] == ["--by-hand"]
+            release(by_hand, None if by_hand or not arguments[1:] else arguments[1])
         elif len(arguments) == 3 and arguments[0] == "version-is-free":
             semver_parts(arguments[1])
             check_the_version_is_free(
