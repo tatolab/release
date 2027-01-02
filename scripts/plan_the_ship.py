@@ -5,8 +5,9 @@
 `release` decides whether a run releases at all. It takes streamlib at `main-last-passed`, the last
 commit of main where every job of streamlib's ci.yml passed, and tatolab-app at its main. It releases
 when either moved since the pair release.json records, or when the run was dispatched by hand, and
-only when that streamlib commit contains the one last released, so no release goes back, contains the streamlib commit the app's runtime client is pinned to and serves
-that commit's control contract version, since the app's build refuses any other runtime.
+only when that streamlib commit contains the one last released, so no release goes back, and the one
+the app's runtime client is pinned to, and serves that pinned commit's control contract version,
+since the app's build refuses any other runtime.
 
 `plan VERSION` decides whether the pointers may move: a version ships only as a pair, the Tatolab
 runtime and Tato Studio of the same X.Y.Z, both already on get.tatolab.com under their versioned
