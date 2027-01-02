@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Decides what ship.yml releases, whether a channel may move to a pair, and records both.
 
-`release` decides whether a run releases at all: it does when streamlib's or tatolab-app's main
-moved since the pair release.json records, or when the run was dispatched by hand, and only when
-streamlib's main contains the streamlib commit the app's runtime client is pinned to and serves
+`release` decides whether a run releases at all. It takes streamlib at `main-last-passed`, the last
+commit of main where every job of streamlib's ci.yml passed, and tatolab-app at its main. It releases
+when either moved since the pair release.json records, or when the run was dispatched by hand, and
+only when that streamlib commit contains the one last released, so no release goes back, contains the streamlib commit the app's runtime client is pinned to and serves
 that commit's control contract version, since the app's build refuses any other runtime.
 
 `plan VERSION` decides whether the pointers may move: a version ships only as a pair, the Tatolab
@@ -45,6 +46,8 @@ from pathlib import Path
 
 GET_TATOLAB_COM_URL = "https://get.tatolab.com"
 STREAMLIB_REPOSITORY_URL = "https://github.com/tatolab/streamlib"
+# streamlib's ci.yml moves it to each commit of main where every job passed.
+STREAMLIB_RELEASED_BRANCH = "main-last-passed"
 APP_REPOSITORY_URL = "https://github.com/tatolab/tatolab-app"
 APP_RELEASES_API_URL = "https://api.github.com/repos/tatolab/tatolab-app/releases/tags"
 STREAMLIB_RAW_FILES_URL = "https://raw.githubusercontent.com/tatolab/streamlib"
@@ -223,10 +226,12 @@ def commit_of_tag(repository_url, tag):
     return commit
 
 
-def main_commit_of(repository_url):
+def commit_of_branch(repository_url, branch):
     listing = subprocess.run(
-        ["git", "ls-remote", repository_url, "refs/heads/main"], check=True, capture_output=True, text=True
+        ["git", "ls-remote", repository_url, f"refs/heads/{branch}"], check=True, capture_output=True, text=True
     ).stdout
+    if not listing:
+        raise ShipRefused(f"{repository_url} has no branch {branch}")
     return listing.split("\t")[0]
 
 
@@ -283,11 +288,16 @@ def pair(version):
 
 def release(by_hand):
     release_record = read_the_release_record(RELEASE_RECORD_PATH.read_text(encoding="utf-8"))
-    streamlib_main_commit = main_commit_of(STREAMLIB_REPOSITORY_URL)
-    app_main_commit = main_commit_of(APP_REPOSITORY_URL)
+    streamlib_main_commit = commit_of_branch(STREAMLIB_REPOSITORY_URL, STREAMLIB_RELEASED_BRANCH)
+    app_main_commit = commit_of_branch(APP_REPOSITORY_URL, "main")
     outputs = {"streamlib_main_commit": streamlib_main_commit, "app_commit": app_main_commit}
     if not by_hand and not main_moved(release_record, streamlib_main_commit, app_main_commit):
         print("::notice::neither streamlib's nor tatolab-app's main moved since the last release: nothing to release")
+        write_outputs({"releases": "false", **outputs})
+        return
+    last_released_commit = release_record["last_release"].get("streamlib_main_commit")
+    if last_released_commit and not streamlib_contains(last_released_commit, streamlib_main_commit):
+        print("::warning::the last release holds commits of streamlib's main that have not passed yet: nothing is released until they do")
         write_outputs({"releases": "false", **outputs})
         return
     pinned_commit = json.loads(read_text_over_http(f"{APP_RAW_FILES_URL}/{app_main_commit}/{RUNTIME_CLIENT_PIN_PATH}"))[

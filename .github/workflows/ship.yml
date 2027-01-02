@@ -1,9 +1,10 @@
 name: Ship
 
 # The system release, and the only place a release of the Tatolab runtime or Tato Studio happens.
-# streamlib and tatolab-app build and publish nothing themselves: a merge to either one's main sends
-# this repository a `streamlib-merged` or `app-merged` dispatch, and this run releases both
-# together under one version:
+# streamlib and tatolab-app build and publish nothing themselves: a run of streamlib's tests on its main
+# that passes sends this repository a `streamlib-merged` dispatch, a merge to tatolab-app's main an
+# `app-merged` one, and this run releases both together under one version. "streamlib's main" below is
+# its `main-last-passed` branch, the last commit of main that passed every test:
 #
 #   plan                   whether anything moved since release.json's pair, and whether the app's
 #                          main can run over streamlib's main (plan_the_ship.py release)
@@ -25,7 +26,7 @@ name: Ship
 # So a user never gets a runtime ahead of the app that carries it, and an app-only merge ships over
 # a runtime of its own version. Runs are serialised: a merge that lands while one runs is released
 # by the next, and a request that waits behind a newer one is dropped, since the newer one reads
-# both mains when it starts. A minor or major release is dispatched by hand from the Actions tab.
+# both commits when it starts. A minor or major release is dispatched by hand from the Actions tab.
 #
 # Secrets come from Infisical's sync: the get.tatolab.com R2 token, the Apple signing keys the app
 # build reads, PYPI_API_TOKEN, RELEASE_PLEASE_TOKEN (contents read and write on tatolab/streamlib,
@@ -135,7 +136,7 @@ jobs:
     name: Cut streamlib's version
     needs: [plan, check-the-app-types]
     if: needs.plan.outputs.releases == 'true'
-    uses: tatolab/streamlib/.github/workflows/cut-the-release.yml@main
+    uses: tatolab/streamlib/.github/workflows/cut-the-release.yml@main-last-passed
     with:
       commit: ${{ needs.plan.outputs.streamlib_main_commit }}
       bump: ${{ inputs.bump || 'patch' }}
@@ -144,7 +145,7 @@ jobs:
   publish-the-runtime:
     name: Publish the runtime
     needs: cut
-    uses: tatolab/streamlib/.github/workflows/reusable-distributions.yml@main
+    uses: tatolab/streamlib/.github/workflows/reusable-distributions.yml@main-last-passed
     with:
       tag_name: ${{ needs.cut.outputs.tag_name }}
       dry_run: false
@@ -153,7 +154,7 @@ jobs:
   publish-the-modules:
     name: Publish the modules
     needs: [cut, publish-the-runtime]
-    uses: tatolab/streamlib/.github/workflows/reusable-module-distributions.yml@main
+    uses: tatolab/streamlib/.github/workflows/reusable-module-distributions.yml@main-last-passed
     with:
       tag_name: ${{ needs.cut.outputs.tag_name }}
       dry_run: false
