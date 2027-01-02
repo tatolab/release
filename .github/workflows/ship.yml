@@ -4,7 +4,7 @@ name: Ship
 # streamlib and tatolab-app build and publish nothing themselves: a run of streamlib's tests on its main
 # that passes sends this repository a `streamlib-merged` dispatch, a merge to tatolab-app's main an
 # `app-merged` one, and this run releases both together under one version. "streamlib's main" below is
-# its `main-last-passed` branch, the last commit of main that passed every test:
+# the newest commit of it that passed every test:
 #
 #   plan                   whether anything moved since release.json's pair, and whether the app's
 #                          main can run over streamlib's main (plan_the_ship.py release)
@@ -70,12 +70,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # streamlib names the commit it says passed, whose run still has to end.
       - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STREAMLIB_COMMIT: ${{ github.event.action == 'streamlib-merged' && github.event.client_payload.streamlib_commit || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             python3 scripts/plan_the_ship.py release --by-hand
           else
-            python3 scripts/plan_the_ship.py release
+            python3 scripts/plan_the_ship.py release ${STREAMLIB_COMMIT:+"$STREAMLIB_COMMIT"}
           fi
 
   # The app's build type-checks it against the control client of the runtime it carries, streamlib's
@@ -136,7 +140,7 @@ jobs:
     name: Cut streamlib's version
     needs: [plan, check-the-app-types]
     if: needs.plan.outputs.releases == 'true'
-    uses: tatolab/streamlib/.github/workflows/cut-the-release.yml@main-last-passed
+    uses: tatolab/streamlib/.github/workflows/cut-the-release.yml@main
     with:
       commit: ${{ needs.plan.outputs.streamlib_main_commit }}
       bump: ${{ inputs.bump || 'patch' }}
@@ -145,7 +149,7 @@ jobs:
   publish-the-runtime:
     name: Publish the runtime
     needs: cut
-    uses: tatolab/streamlib/.github/workflows/reusable-distributions.yml@main-last-passed
+    uses: tatolab/streamlib/.github/workflows/reusable-distributions.yml@main
     with:
       tag_name: ${{ needs.cut.outputs.tag_name }}
       dry_run: false
@@ -154,7 +158,7 @@ jobs:
   publish-the-modules:
     name: Publish the modules
     needs: [cut, publish-the-runtime]
-    uses: tatolab/streamlib/.github/workflows/reusable-module-distributions.yml@main-last-passed
+    uses: tatolab/streamlib/.github/workflows/reusable-module-distributions.yml@main
     with:
       tag_name: ${{ needs.cut.outputs.tag_name }}
       dry_run: false

@@ -40,7 +40,7 @@ env:
 jobs:
   publish-the-windows-runtime:
     name: Publish the Windows runtime
-    uses: tatolab/streamlib/.github/workflows/publish-the-windows-runtime.yml@main-last-passed
+    uses: tatolab/streamlib/.github/workflows/publish-the-windows-runtime.yml@main
     with:
       tag_name: v${{ inputs.version || github.event.client_payload.version }}
       dry_run: false
